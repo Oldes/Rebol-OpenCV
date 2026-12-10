@@ -35,9 +35,10 @@ extern "C" {
 #endif
 
 // cvMat, cvVideoCapture and cvVideoWriter handles hold a pointer to the
-// OpenCV object INSIDE their data block (spec size is sizeof(void*)), so the
-// block allocated by Rebol is never replaced or freed by us.
-#define HOB_PTR(hob)      (*(void**)((hob)->data))
+// OpenCV object. Their spec size is sizeof(void*), so the context is
+// inline (HANDLE_CONTEXT_INLINE): the pointer is stored in the hob's
+// data slot itself - nothing is allocated by Rebol.
+#define HOB_PTR(hob)      ((hob)->handle)
 
 typedef struct ctx_trackbar {
 	int         value;

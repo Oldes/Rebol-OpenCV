@@ -44,30 +44,30 @@ int Opencv_Init(void) {
 	spec.size     = sizeof(void*);
 	spec.free     = cvMat_free;
 	spec.get_path = cvMat_get_path;
-	Handle_cvMat  = RL_REGISTER_HANDLE_SPEC(cb_cast("cvMat"), &spec);
+	Handle_cvMat  = RL_REGISTER_HANDLE_SPEC(cb_cast("cvMat"), &spec, sizeof(spec));
 	if (!Handle_cvMat) return FALSE;
 
 	spec.free     = cvVideoCapture_free;
 	spec.get_path = cvVideoCapture_get_path;
-	Handle_cvVideoCapture = RL_REGISTER_HANDLE_SPEC(cb_cast("cvVideoCapture"), &spec);
+	Handle_cvVideoCapture = RL_REGISTER_HANDLE_SPEC(cb_cast("cvVideoCapture"), &spec, sizeof(spec));
 	if (!Handle_cvVideoCapture) return FALSE;
 
 	spec.free     = cvVideoWriter_free;
 	spec.get_path = NULL;
-	Handle_cvVideoWriter = RL_REGISTER_HANDLE_SPEC(cb_cast("cvVideoWriter"), &spec);
+	Handle_cvVideoWriter = RL_REGISTER_HANDLE_SPEC(cb_cast("cvVideoWriter"), &spec, sizeof(spec));
 	if (!Handle_cvVideoWriter) return FALSE;
 
 	// These two keep their whole state inline in the data block.
 	spec.size     = sizeof(CTX_TRACKBAR);
 	spec.free     = cvTrackbar_free;
 	spec.get_path = NULL;
-	Handle_cvTrackbar = RL_REGISTER_HANDLE_SPEC(cb_cast("cvTrackbar"), &spec);
+	Handle_cvTrackbar = RL_REGISTER_HANDLE_SPEC(cb_cast("cvTrackbar"), &spec, sizeof(spec));
 	if (!Handle_cvTrackbar) return FALSE;
 
 	spec.size     = sizeof(CTX_MOUSECALLBACK);
 	spec.free     = cvMouseCallback_free;
 	spec.get_path = cvMouseCallback_get_path;
-	Handle_cvMouseCallback = RL_REGISTER_HANDLE_SPEC(cb_cast("cvMouseCallback"), &spec);
+	Handle_cvMouseCallback = RL_REGISTER_HANDLE_SPEC(cb_cast("cvMouseCallback"), &spec, sizeof(spec));
 	if (!Handle_cvMouseCallback) return FALSE;
 
 	return TRUE;
@@ -82,6 +82,9 @@ int Opencv_Init(void) {
 
 RXIEXT const char *RX_Init(int opts, RL_LIB *lib) {
 	REBYTE ver[8];
+	// RL_Make_Map, RL_Map_Put and RL_Map_Get are at the end of the table,
+	// so an older host must be refused, not called past its end.
+	if (!RL_LIB_OK(opts)) return 0;
 	RL = lib;
 	RL_VERSION(ver);
 
