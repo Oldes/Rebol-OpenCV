@@ -394,8 +394,8 @@ extern "C" {
 			arg->dec64 = cap->get(CAP_PROP_FPS);
 			break;
 		case W_OPENCV_ARG_FOURCC:
-			*type = RXT_DECIMAL;
-			arg->dec64 = cap->get(CAP_PROP_FOURCC);
+			*type = RXT_INTEGER;
+			arg->int64 = (i64)(u32)cap->get(CAP_PROP_FOURCC);
 			break;
 		case W_OPENCV_ARG_FRAMES:
 			*type = RXT_INTEGER;

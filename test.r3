@@ -562,9 +562,16 @@ either handle? cap [
 	]
 	;; fourcc is backend specific: FFmpeg/MJPEG report the file's codec (MJPG),
 	;; AVFoundation reports its decoded output format (BGR3)
-	--test-- "capture fourcc is MJPG or BGR3" [
-		fourcc: to string! reverse skip to binary! to integer! cap/fourcc 4
-		any [did find ["MJPG" "BGR3"] fourcc  ajoin ["got " mold fourcc]]
+	--test-- "capture fourcc is MJPG or BGR3 (RGB32 on MSMF)" [
+		any [
+			did find [
+				0#33524742 ;= BGR3
+				0#47504A4D ;= MJPG
+			] fourcc: cap/fourcc
+			;; MSMF (1400) reports the MF subtype GUID's Data1: 22 = RGB32
+			all [1400 = cv/get-property cap cv/CAP_PROP_BACKEND  22 = fourcc]
+			ajoin ["got " fourcc]
+		]
 	]
 	--test-- "capture frame count"           [is? cap/frames 5]
 	--test-- "capture starts at frame 0"     [is? cap/pos-frame 0.0]

@@ -527,7 +527,7 @@ Decode string from an image with a QRcode
 /width            integer!            none                          "Width of the frames in the video stream"
 /height           integer!            none                          "Height of the frames in the video stream"
 /fps              decimal!            none                          "Frame rate"
-/fourcc           decimal!            none                          "4-character code of codec"
+/fourcc           integer!            none                          "4-character code of codec"
 /frames           integer!            none                          "Number of frames in the video file"
 /format           word!               none                          "Format of the Mat objects"
 ```
