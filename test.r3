@@ -505,8 +505,21 @@ n: cv/Matrix 8x8   ;; used to get the same HOB as `m`
 --test-- "new handle is not affected"                            [is? n/size 8x8]
 --rejects-- "released handle after a new allocation"             [cv/imencode %.png m]
 recycle
---test-- "released handle stays released after recycle"         [none? m/size]
+--test-- "released handle stays released after recycle"          [none? m/size]
 --test-- "new handle survives recycle"                           [is? n/size 8x8]
+
+--test-- "free returns true for a live handle" [
+	m: cv/Matrix 2x2
+	is? cv/free m true
+]
+--test-- "free returns false when already released" [is? cv/free m false]
+--test-- "free refuses a foreign handle" [
+	h: binary #{}
+	any [
+		all [error? e: try [cv/free h]  e/id = 'invalid-arg]
+		ajoin ["got " mold/flat/part :e 60]
+	]
+]
 
 ;;=============================================================================
 group "Gabor kernel & Laplacian"

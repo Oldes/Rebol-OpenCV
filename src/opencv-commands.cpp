@@ -792,16 +792,23 @@ COMMAND cmd_opencv_VideoWriter(RXIFRM *frm, void *ctx) {
 }
 
 COMMAND cmd_opencv_free(RXIFRM *frm, void *ctx) {
-	REBCNT type = RXA_HANDLE_TYPE(frm, 1);
-	if (type) {
-		// calling Rebol's release function, which will call appropriate
-		// GC callback to release OpenCV resources.
-		RL_FREE_HANDLE_CONTEXT((REBHOB*)RXA_HANDLE_CONTEXT(frm, 1));
-		//UNMARK_HOB((REBHOB*)RXA_HANDLE_CONTEXT(frm, 1));
-	}
-	else {
-		return RXR_NONE;
-	}
+	REBCNT  type = RXA_HANDLE_TYPE(frm, 1);
+	REBHOB *hob;
+
+	// Only our own context handles: anything else is not a REBHOB of ours
+	// (a plain handle's pointer is not a context at all).
+	if (!(RXA_HANDLE_FLAGS(frm, 1) & HANDLE_CONTEXT)
+	 || (type != Handle_cvMat
+	  && type != Handle_cvVideoCapture
+	  && type != Handle_cvVideoWriter
+	  && type != Handle_cvTrackbar
+	  && type != Handle_cvMouseCallback))
+		RETURN_BAD_ARGS("Not an OpenCV handle!");
+
+	hob = RXA_HANDLE_CONTEXT(frm, 1);
+	if (!IS_USED_HOB(hob)) return RXR_FALSE; // already released
+	// Calls the type's free callback, which releases the OpenCV object.
+	RL_FREE_HANDLE_CONTEXT(hob);
 	return RXR_TRUE;
 }
 
