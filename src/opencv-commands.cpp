@@ -193,7 +193,11 @@ static REBOOL mat2vector(Mat *mat, RXIARG *arg) {
 		case CV_64F: vt = VTSF64; break;
 		default: return FALSE;
 	}
-	if (!RL_MAKE_VECTOR(arg, vt, (REBINT)(mat->total() * mat->channels()), 1)) return FALSE;
+	// Shaped like the matrix: one row per matrix row, cols * channels
+	// values in each (the element order is the matrix's own).
+	REBINT rows = mat->rows > 0 ? mat->rows : 1;
+	REBINT cols = mat->rows > 0 ? mat->cols * mat->channels() : 0;
+	if (!RL_MAKE_VECTOR(arg, vt, cols, rows)) return FALSE;
 	copy_mat_data(mat, ((REBSER*)arg->vector.series)->data);
 	return TRUE;
 }

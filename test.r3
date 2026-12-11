@@ -661,6 +661,32 @@ group "Vectors (element type travels in the value since ABI 1)"
 	mf/type = 'CV_32FC1
 ]
 
+--test-- "mat/vector is shaped like the matrix" [
+	v: m2/vector                                   ;; 100x200 CV_8UC1
+	any [all [v/shaped  v/shape = 100x200]  ajoin ["got " v/shape]]
+]
+--test-- "mat/vector holds cols * channels values per row" [
+	v: m3/vector                                   ;; 50x50 CV_32FC3
+	is? v/shape 150x50
+]
+--test-- "get-property MAT_VECTOR is shaped too" [
+	is? select query cv/get-property m3 cv/MAT_VECTOR [shape] 'shape 150x50
+]
+--test-- "a single-row matrix gives a plain vector" [
+	mr1: cv/Matrix [4x1 CV_8UC1 #{01020304}]
+	v: mr1/vector
+	all [not v/shaped  v == #(uint8! [1 2 3 4])]
+]
+--test-- "an empty matrix gives an empty vector" [
+	me: cv/Matrix 0x0
+	all [vector? v: me/vector  0 = length? v]
+]
+--test-- "mat/vector round-trips through Matrix" [
+	v: m2/vector
+	back: cv/Matrix [100x200 :v]
+	is? back/binary m2/binary
+]
+
 ;;=============================================================================
 group "Video"
 ;;=============================================================================
