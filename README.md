@@ -6,21 +6,56 @@
 
 # Rebol/OpenCV
 
-Initial implementation of the OpenCV extension for [Rebol3](https://github.com/Oldes/Rebol3) (3.14.0 or newer).
+[OpenCV](https://opencv.org/) 5 extension for [Rebol3](https://github.com/Oldes/Rebol3) (a version with the extension ABI 1).
 
-So far it is considered just like a proof of concept and tested only on macOS with [OpenCV installed using homebrew](https://formulae.brew.sh/formula/opencv)!
+Supported systems: **Windows** (x86, x64, arm64), **macOS** (x64, arm64) and **Linux** (x86, x64).
 
+The extension wraps the OpenCV modules `core`, `imgproc`, `imgcodecs`, `videoio`, `objdetect` and (in the default build) `highgui`.
+For the list of commands and other values, read [Commands.md](Commands.md). Feature requests are welcome.
 
-When building on macOS, the setup expects, that OpenCV includes and libs are accessible. So it is recommanded to use something like:
-```
-ln -s /opt/homebrew/Cellar/opencv/4.6.0/include/opencv4/opencv2 /usr/local/include/opencv2
-ln -s /opt/homebrew/Cellar/opencv/4.6.0/lib /usr/local/lib/opencv
-```
-To import the extension from Rebol on macOS, the Rebol must be signed with entitlemens containing `com.apple.security.cs.disable-library-validation` as `true`. 
+## Builds
 
-Feature requests are welcome.
+The extension is built with [Siskin](https://github.com/Siskin-framework/Builder) from [Rebol-OpenCV.nest](Rebol-OpenCV.nest),
+which also contains the eggs to build OpenCV itself with CMake (installed in `$SISKIN_INSTALL/<arch>`).
+There are two kinds of builds:
 
-For list of currently supported extension commands and other values, read [Commands.md](Commands.md).
+### Default build (shared OpenCV libraries)
+
+Named `opencv-<os>-<arch>`. The extension is small and links the OpenCV libraries, which must be available when it is imported:
+
+* **Windows**: the `opencv_*500.dll` files must be in a folder listed in `PATH`. The folder of the `.rebx` file is _not_ searched,
+  so placing the DLLs next to it is not enough. A missing DLL is reported as error `126`.
+* **macOS**: the `.dylib` files are expected next to the `.rebx` file (`@loader_path`).
+  Rebol must be signed with entitlements containing `com.apple.security.cs.disable-library-validation` set to `true`.
+* **Linux**: the `.so` files must be found by the dynamic linker (installed system-wide, or listed in `LD_LIBRARY_PATH`).
+
+This build includes **HighGUI**, so commands like `imshow`, `namedWindow`, `waitKey`, trackbars and mouse callbacks are available.
+Video is limited to the backends built into OpenCV: cameras through the system backend (MSMF, AVFoundation, V4L) and MJPG/AVI files (no FFmpeg).
+
+### Static build (self-contained)
+
+Named `opencv-static-<os>-<arch>`. OpenCV (as one `opencv_world` library) and its image codecs (zlib, PNG, JPEG, TIFF, WebP)
+are linked into the `.rebx` file itself, so nothing else needs to be installed. On Linux and macOS the OpenCV symbols are hidden,
+so they cannot clash with other extensions. The file is much larger.
+
+Differences from the default build:
+
+* There is **no HighGUI** - windows are meant to be handled by Rebol (or another extension).
+  The window related commands remain, but raise an error: `Not available in this build (no highgui)!`
+* Video files may use **FFmpeg**: OpenCV loads its FFmpeg plugin at run time, when it is available.
+  Without it, the same limits as in the default build apply.
+* No IPP, JPEG 2000 and OpenEXR support.
+
+Use `cv/info` to see what the loaded build supports (version, threads, CPU features, video backends...).
+
+## Known issues
+
+* **Windows: file names with non-ASCII characters.** OpenCV's file functions (`imread`, `imreadmulti`, `imwrite`, `VideoCapture`, `VideoWriter`)
+  use the system's ANSI code page, so such paths fail. For images, use Rebol for the file access and OpenCV for the coding:
+  ```rebol
+  mat: cv/imdecode read %obrázky/žluťoučký.png
+  write %obrázky/výsledek.png cv/imencode 'png :mat
+  ```
 
 ## Usage
 
