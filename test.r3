@@ -114,6 +114,10 @@ is?: func ["Compares a value with the expected one" value expected][
 	any [value == expected  ajoin ["got " mold/flat/part value 60]]
 ]
 
+error-id?: func ["Id of the error the code raises, or none" code [block!] /local e][
+	all [error? e: try code  e/id]
+]
+
 summary: does [
 	print ajoin [lf as-yellow "-----------------------------------------------------------------------------"]
 	print [
@@ -208,6 +212,8 @@ original-opt: cv/useOptimized
 	cv/useOptimized = original-opt
 ]
 
+--test-- "setLogLevel above verbose is out-of-range" [is? error-id? [cv/setLogLevel 7] 'out-of-range]
+
 ;;=============================================================================
 group "Matrix creation & properties"
 ;;=============================================================================
@@ -291,6 +297,14 @@ sub: cv/Matrix [:m1 [10x20 30x40]]
 --rejects-- "Submatrix with negative size" [cv/Matrix [:m1 [0x0 -1x10]]]
 --rejects-- "Matrix with invalid block"    [cv/Matrix [invalid-spec]]
 
+--test-- "invalid matrix spec is invalid-arg"  [is? error-id? [cv/Matrix [invalid-spec]] 'invalid-arg]
+--test-- "unknown matrix type is invalid-arg"  [is? error-id? [cv/Matrix [2x2 CV_XYZ]] 'invalid-arg]
+--test-- "missing size is invalid-arg"         [is? error-id? [cv/Matrix [CV_8UC1 #{00}]] 'invalid-arg]
+--test-- "short shared binary is invalid-arg" [
+	short: #{00}
+	is? error-id? [cv/Matrix [4x4 CV_8UC1 :short]] 'invalid-arg
+]
+
 cv/free m6
 --test-- "Freed handle reads as none"      [none? m6/size]
 
@@ -358,6 +372,11 @@ mat: cv/imread %image/lena.jpeg
 		ajoin ["got " mold/flat/part :img 60]
 	]
 ]
+
+--test-- "OpenCV failure stays command-fail" [
+	is? error-id? [cv/Matrix [:mat [10000x10000 10x10]]] 'command-fail
+]
+--test-- "imencode without format is invalid-arg" [is? error-id? [cv/imencode "" mat] 'invalid-arg]
 
 ;;=============================================================================
 group "Multi-page TIFF"
@@ -582,6 +601,8 @@ group "Released handles"
 ;;=============================================================================
 
 cv/free m1
+--test-- "resize of a freed handle is invalid-arg" [is? error-id? [cv/resize m1 50%] 'invalid-arg]
+
 --rejects-- "resize of a freed handle" [cv/resize m1 50%]
 --rejects-- "imencode of a released handle" [cv/imencode %.png m6]
 

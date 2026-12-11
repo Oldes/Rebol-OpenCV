@@ -20,7 +20,6 @@ static const char* ERR_MAT_VECTOR = "Vector does not match the matrix size or ty
 static const char* ERR_MAT_SHORT  = "Data series is too short for the matrix!";
 static const char* ERR_INVALID_MAT = "Invalid or released cvMat handle!";
 static const char* ERR_NO_EXT     = "Missing image format extension!";
-static const char* ERR_LOG_LEVEL  = "Log level must be in range 0 (LOG_LEVEL_SILENT) - 6 (LOG_LEVEL_VERBOSE)!";
 
 static char err_buff[255]; // temporary buffer used to pass an exception messages to Rebol side
 
@@ -750,15 +749,15 @@ COMMAND cmd_opencv_Matrix(RXIFRM *frm, void *ctx) {
 done:
 	return initRXHandle(frm, 1, mat, Handle_cvMat, bin);
 err_size:
-	RETURN_ERROR(ERR_MAT_SIZE);
+	RETURN_BAD_ARGS(ERR_MAT_SIZE);
 err_spec:
-	RETURN_ERROR(ERR_MAT_SPEC);
+	RETURN_BAD_ARGS(ERR_MAT_SPEC);
 err_shortBin:
-	RETURN_ERROR(ERR_MAT_SHORT);
+	RETURN_BAD_ARGS(ERR_MAT_SHORT);
 err_type:
-	RETURN_ERROR(ERR_MAT_TYPE);
+	RETURN_BAD_ARGS(ERR_MAT_TYPE);
 err_vect:
-	RETURN_ERROR(ERR_MAT_VECTOR);
+	RETURN_BAD_ARGS(ERR_MAT_VECTOR);
 }
 
 COMMAND cmd_opencv_VideoCapture(RXIFRM *frm, void *ctx) {
@@ -1126,7 +1125,7 @@ COMMAND cmd_opencv_imencode(RXIFRM *frm, void *ctx) {
 	}
 	else ext = ARG_String(1);
 
-	if (ext.empty()) RETURN_ERROR(ERR_NO_EXT);
+	if (ext.empty()) RETURN_BAD_ARGS(ERR_NO_EXT);
 	if (ext[0] != '.') ext = "." + ext; // accept "png" as well as %.png
 
 	EXCEPTION_TRY
@@ -1140,7 +1139,7 @@ COMMAND cmd_opencv_imencode(RXIFRM *frm, void *ctx) {
 		Mat image(arg.height, arg.width, CV_8UC4, ((REBSER*)arg.series)->data);
 		ok = imencode(ext, image, out, params);
 	}
-	else RETURN_ERROR(ERR_INVALID_MAT);
+	else RETURN_BAD_ARGS(ERR_INVALID_MAT);
 	EXCEPTION_CATCH
 
 	if (!ok || out.empty()) return RXR_NONE;
@@ -1170,7 +1169,7 @@ COMMAND cmd_opencv_resize(RXIFRM *frm, void *ctx) {
 		src = ARG_Mat(1);
 	} else if (ARG_Is_Image(1)) { // input is Rebol image
 		src = new_Mat_From_Image_Arg(frm, 1); // delete before return!
-	} else RETURN_ERROR(ERR_INVALID_MAT);
+	} else RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	if (ARG_Is_Mat(4) && ARG_Mat(4)) { // /into handle
 		dst = ARG_Mat(4);
@@ -2260,7 +2259,7 @@ COMMAND cmd_opencv_info(RXIFRM *frm, void *ctx) {
 COMMAND cmd_opencv_setLogLevel(RXIFRM *frm, void *ctx) {
 	int level = RXA_INT32(frm, 1);
 	if (level < utils::logging::LOG_LEVEL_SILENT || level > utils::logging::LOG_LEVEL_VERBOSE)
-		RETURN_ERROR(ERR_LOG_LEVEL);
+		RETURN_ERROR_ID("script", "out-of-range", 1);
 	// Returns the previous level, so it can be restored.
 	RXA_INT64(frm, 1) = (i64)utils::logging::setLogLevel((utils::logging::LogLevel)level);
 	RXA_TYPE (frm, 1) = RXT_INTEGER;
