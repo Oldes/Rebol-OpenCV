@@ -24,10 +24,17 @@ static const char* ERR_NO_EXT     = "Missing image format extension!";
 static char err_buff[255]; // temporary buffer used to pass an exception messages to Rebol side
 
 #define EXCEPTION_TRY   try {
-#define EXCEPTION_CATCH } catch( cv::Exception& e ) {\
+#define EXCEPTION_CATCH } catch (const cv::Exception& e) {\
 	snprintf(err_buff, sizeof(err_buff), "%s", e.err.c_str());\
-	RETURN_ERROR(err_buff);}
-	// must use the temporary buffer above, because the error String could be freed before used on the Rebol side
+	RETURN_ERROR(err_buff);\
+} catch (const std::exception& e) {\
+	snprintf(err_buff, sizeof(err_buff), "%s", e.what());\
+	RETURN_ERROR(err_buff);\
+} catch (...) {\
+	RETURN_ERROR("Unknown C++ exception!");\
+}
+// No C++ exception may leave a command: it would terminate the process.
+// The message is copied, as the exception's string is gone once it is used.
 
 #define HOB_LIVE(hob) ((hob) && IS_USED_HOB(hob) && (hob)->data)
 
@@ -1884,7 +1891,9 @@ static int raise_callback_error(RXIFRM *frm) {
 #define CHECK_CALLBACK  do { if (Callback_Failed) return raise_callback_error(frm); } while (0)
 
 COMMAND cmd_opencv_startWindowThread(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	startWindowThread();
+	EXCEPTION_CATCH
 	return RXR_UNSET;
 }
 
@@ -1904,7 +1913,9 @@ COMMAND cmd_opencv_imshow(RXIFRM *frm, void *ctx) {
 		RXIARG arg = RXA_ARG(frm, 1);
 		image = Mat( arg.height, arg.width, CV_8UC4);
 		image.data = ((REBSER*)arg.series)->data;
+		EXCEPTION_TRY
 		imshow(name, image);
+		EXCEPTION_CATCH
 	} else {
 		return RXR_FALSE;
 	}
@@ -1912,77 +1923,101 @@ COMMAND cmd_opencv_imshow(RXIFRM *frm, void *ctx) {
 }
 
 COMMAND cmd_opencv_pollKey(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	RXA_TYPE(frm, 1) = RXT_INTEGER;
 	RXA_ARG(frm, 1).int64 = pollKey();
+	EXCEPTION_CATCH
 	CHECK_CALLBACK;
 	return RXR_VALUE;
 }
 
 COMMAND cmd_opencv_waitKey(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	RXA_ARG(frm, 1).int64 = waitKey(RXA_ARG(frm, 1).int32a); // Wait for a keystroke in the window
+	EXCEPTION_CATCH
 	CHECK_CALLBACK;
 	return RXR_VALUE;
 }
 
 
 COMMAND cmd_opencv_namedWindow(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	namedWindow(ARG_String(1), WINDOW_NORMAL );
 	pollKey(); // OpenCV bug on macOS... window would not resize without it!
+	EXCEPTION_CATCH
 	CHECK_CALLBACK;
 	return RXR_UNSET;
 }
 
 COMMAND cmd_opencv_resizeWindow(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	resizeWindow(ARG_String(1), PAIR_X(frm,2), PAIR_Y(frm,2));
+	EXCEPTION_CATCH
 	return RXR_UNSET;
 }
 
 COMMAND cmd_opencv_moveWindow(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	moveWindow(ARG_String(1), PAIR_X(frm,2), PAIR_Y(frm,2));
+	EXCEPTION_CATCH
 	return RXR_UNSET;
 }
 
 COMMAND cmd_opencv_getWindowImageSize(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	Rect rect = getWindowImageRect(ARG_String(1));
 	RXA_TYPE(frm, 1) = RXT_PAIR;
 	RXA_PAIR(frm,1).x = (float)rect.width;
 	RXA_PAIR(frm,1).y = (float)rect.height;
+	EXCEPTION_CATCH
 	return RXR_VALUE;
 }
 
 COMMAND cmd_opencv_getWindowImagePos(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	Rect rect = getWindowImageRect(ARG_String(1));
 	RXA_TYPE(frm, 1) = RXT_PAIR;
 	RXA_PAIR(frm,1).x = (float)rect.x;
 	RXA_PAIR(frm,1).y = (float)rect.y;
+	EXCEPTION_CATCH
 	return RXR_VALUE;
 }
 
 COMMAND cmd_opencv_getWindowProperty(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	RXA_TYPE(frm, 1) = RXT_DECIMAL;
 	RXA_DEC64(frm, 1) = getWindowProperty(ARG_String(1), ARG_Int(2));
+	EXCEPTION_CATCH
 	return RXR_VALUE;
 }
 
 COMMAND cmd_opencv_setWindowProperty(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	setWindowProperty(ARG_String(1), ARG_Int(2), ARG_Int(3));
+	EXCEPTION_CATCH
 	return RXR_UNSET;
 }
 
 COMMAND cmd_opencv_setWindowTitle(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	setWindowTitle(ARG_String(1), ARG_String(2));
+	EXCEPTION_CATCH
 	return RXR_UNSET;
 }
 
 COMMAND cmd_opencv_destroyAllWindows(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	destroyAllWindows();
 	pollKey();
+	EXCEPTION_CATCH
 	CHECK_CALLBACK;
 	return RXR_UNSET;
 }
 
 COMMAND cmd_opencv_destroyWindow(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	destroyWindow(ARG_String(1));
+	EXCEPTION_CATCH
 	return RXR_UNSET;
 }
 
@@ -2035,29 +2070,37 @@ COMMAND cmd_opencv_createTrackbar(RXIFRM *frm, void *ctx) {
 }
 
 COMMAND cmd_opencv_setTrackbarMax(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	CTX_TRACKBAR* bar = ARG_Trackbar(1);
 	if (!bar) return RXR_FALSE;
 	setTrackbarMax(*bar->name, *bar->window, ARG_Int(2));
+	EXCEPTION_CATCH
 	return RXR_VALUE;
 }
 COMMAND cmd_opencv_setTrackbarMin(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	CTX_TRACKBAR* bar = ARG_Trackbar(1);
 	if (!bar) return RXR_FALSE;
 	setTrackbarMin(*bar->name, *bar->window, ARG_Int(2));
+	EXCEPTION_CATCH
 	return RXR_VALUE;
 }
 COMMAND cmd_opencv_setTrackbarPos(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	CTX_TRACKBAR* bar = ARG_Trackbar(1);
 	if (!bar) return RXR_FALSE;
 	setTrackbarPos(*bar->name, *bar->window, ARG_Int(2));
+	EXCEPTION_CATCH
 	CHECK_CALLBACK;
 	return RXR_VALUE;
 }
 COMMAND cmd_opencv_getTrackbarPos(RXIFRM *frm, void *ctx) {
+	EXCEPTION_TRY
 	CTX_TRACKBAR* bar = ARG_Trackbar(1);
 	if (!bar) return RXR_FALSE;
 	RXA_TYPE(frm, 1) = RXT_INTEGER;
 	RXA_ARG(frm, 1).int64 = getTrackbarPos(*bar->name, *bar->window);
+	EXCEPTION_CATCH
 	return RXR_VALUE;
 }
 
@@ -2077,7 +2120,9 @@ COMMAND cmd_opencv_selectROI(RXIFRM *frm, void *ctx) {
 		RXIARG arg = RXA_ARG(frm, 1);
 		image = Mat( arg.height, arg.width, CV_8UC4);
 		image.data = ((REBSER*)arg.series)->data;
+		EXCEPTION_TRY
 		rect = selectROI(image);
+		EXCEPTION_CATCH
 	} else {
 		return RXR_FALSE;
 	}
@@ -2119,7 +2164,9 @@ static void rebMouseCallback(int event, int x, int y, int flags, void* userdata)
 
 COMMAND cmd_opencv_setMouseCallback(RXIFRM *frm, void *ctx) {
 	if (ARG_Is_None(3)) {
+		EXCEPTION_TRY
 		setMouseCallback(ARG_String(1), NULL);
+		EXCEPTION_CATCH
 		return RXR_UNSET;
 	}
 
@@ -2136,16 +2183,20 @@ COMMAND cmd_opencv_setMouseCallback(RXIFRM *frm, void *ctx) {
 	mcb->cbi->word = RXA_WORD(frm, 3);
 	mcb->cbi->args = mcb->args;
 
-	//debug_print("cmd_setMouseCallback %p %p %p %p\n", hob, mcb, mcb->args, mcb->cbi);
-
 	RXI_COUNT(mcb->args) = 4;
 	RXI_TYPE(mcb->args, 1) = RXT_INTEGER;
 	RXI_TYPE(mcb->args, 2) = RXT_INTEGER;
 	RXI_TYPE(mcb->args, 3) = RXT_INTEGER;
 	RXI_TYPE(mcb->args, 4) = RXT_INTEGER;
 
-	setMouseCallback(*mcb->window, rebMouseCallback, hob);
-
+	try {
+		setMouseCallback(*mcb->window, rebMouseCallback, hob);
+	} catch (const cv::Exception& e) {
+		// e.g. the window was closed: OpenCV keeps no reference to the handle
+		snprintf(err_buff, sizeof(err_buff), "%s", e.err.c_str());
+		RL_FREE_HANDLE_CONTEXT(hob);
+		RETURN_ERROR(err_buff);
+	}
 	RETURN_HANDLE(hob);
 }
 

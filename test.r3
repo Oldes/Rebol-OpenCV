@@ -924,6 +924,26 @@ either static? [
 			is? cv/getTrackbarPos bx 3
 		]
 
+		cbn: object [on-mouse: func [type x y flags][]]
+		--test-- "setMouseCallback on a closed window is an error, not a crash" [
+			cv/namedWindow "gone"
+			cv/destroyWindow "gone"
+			cv/waitKey 1
+			error? try [cv/setMouseCallback "gone" cbn 'on-mouse]
+		]
+		--test-- "a trackbar of a closed window does not crash" [
+			cv/namedWindow "gone2"
+			bg: cv/createTrackbar "bg" "gone2" 10
+			cv/destroyWindow "gone2"
+			cv/waitKey 1
+			r: try [cv/getTrackbarPos bg]
+			any [error? r  integer? r]
+		]
+		--test-- "moving a closed window does not crash" [
+			r: try [cv/moveWindow "gone" 10x10]
+			any [error? r  unset? :r]
+		]
+
 		cv/destroyAllWindows
 	]
 ]
