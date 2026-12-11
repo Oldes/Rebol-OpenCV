@@ -298,7 +298,9 @@ extern "C" {
 			break;
 		case W_OPENCV_ARG_BINARY:
 			*type = RXT_BINARY;
-			if (ser) {
+			// A shared byte series is returned as it is; the data of an image
+			// or a vector (wider units) is copied.
+			if (ser && SERIES_WIDE(ser) == 1) {
 				arg->series = ser;
 				arg->index = 0;
 			} else {
@@ -710,7 +712,10 @@ COMMAND cmd_opencv_Matrix(RXIFRM *frm, void *ctx) {
 		}
 	}
 	else if (ARG_Is_Image(1)) {
+		// The matrix shares the image's pixels, so the handle must keep
+		// the image series alive.
 		mat = new_Mat_From_Image_Arg(frm, 1);
+		bin = (REBSER*)RXA_IMAGE(frm, 1);
 		goto done;
 	}
 	else if (ARG_Is_Mat(1)) {
@@ -861,7 +866,7 @@ COMMAND cmd_opencv_get_property(RXIFRM *frm, void *ctx) {
 				return RXR_VALUE;
 			}
 			case MAT_BINARY: {
-				if (ser) {
+				if (ser && SERIES_WIDE(ser) == 1) {
 					RXA_SERIES(frm, 1) = ser;
 					RXA_INDEX(frm, 1) = 0;
 				} else {

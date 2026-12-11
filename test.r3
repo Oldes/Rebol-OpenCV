@@ -260,6 +260,20 @@ m5: cv/Matrix img
 --test-- "Matrix from image!"              [handle? m5]
 --test-- "Matrix size from image"          [is? m5/size 64x64]
 
+--test-- "Matrix from image! keeps the image alive" [
+	mi: cv/Matrix make image! [8x8 255.0.0]
+	loop 3 [make image! 512x512  recycle]
+	any [
+		all [binary? b: mi/binary  256 = length? b  #{0000FF} = copy/part b 3]
+		ajoin ["got " mold/flat/part :b 40]
+	]
+]
+--test-- "Matrix from vector returns a byte binary" [
+	vf: make vector! [decimal! 32 [1.0 2.0 3.0 4.0]]
+	mv: cv/Matrix [2x2 :vf]
+	is? length? mv/binary 16
+]
+
 m6: cv/Matrix m1
 --test-- "Matrix copy from handle"         [handle? m6]
 --test-- "Matrix copy same size"           [is? m6/size m1/size]
