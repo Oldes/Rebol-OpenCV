@@ -31,7 +31,7 @@ REBCNT Handle_cvMouseCallback = 0;
 
 
 // Returns plain TRUE/FALSE, NOT an RXR_* code: RXR_FALSE is 3, which is
-// truthy in C. The generated handler raises an error on FALSE, so the import fails
+// truthy in C. The generated handler raises an error on FALSE, so the import fails.
 int Opencv_Init(void) {
 	REBHSP spec;
 	CLEARS(&spec);
@@ -45,32 +45,32 @@ int Opencv_Init(void) {
 	spec.mold     = cvMat_mold;
 	spec.get_path = cvMat_get_path;
 	Handle_cvMat  = RL_REGISTER_HANDLE_SPEC(cb_cast("cvMat"), &spec, sizeof(spec));
-	if (!Handle_cvMat) return FALSE;
+	if (!IS_HANDLE_REGISTERED(Handle_cvMat)) return FALSE;
 
 	spec.mold     = Common_mold;
 
 	spec.free     = cvVideoCapture_free;
 	spec.get_path = cvVideoCapture_get_path;
 	Handle_cvVideoCapture = RL_REGISTER_HANDLE_SPEC(cb_cast("cvVideoCapture"), &spec, sizeof(spec));
-	if (!Handle_cvVideoCapture) return FALSE;
+	if (!IS_HANDLE_REGISTERED(Handle_cvVideoCapture)) return FALSE;
 
 	spec.free     = cvVideoWriter_free;
 	spec.get_path = NULL;
 	Handle_cvVideoWriter = RL_REGISTER_HANDLE_SPEC(cb_cast("cvVideoWriter"), &spec, sizeof(spec));
-	if (!Handle_cvVideoWriter) return FALSE;
+	if (!IS_HANDLE_REGISTERED(Handle_cvVideoWriter)) return FALSE;
 
 	// These two keep their whole state inline in the data block.
 	spec.size     = sizeof(CTX_TRACKBAR);
 	spec.free     = cvTrackbar_free;
 	spec.get_path = NULL;
 	Handle_cvTrackbar = RL_REGISTER_HANDLE_SPEC(cb_cast("cvTrackbar"), &spec, sizeof(spec));
-	if (!Handle_cvTrackbar) return FALSE;
+	if (!IS_HANDLE_REGISTERED(Handle_cvTrackbar)) return FALSE;
 
 	spec.size     = sizeof(CTX_MOUSECALLBACK);
 	spec.free     = cvMouseCallback_free;
 	spec.get_path = cvMouseCallback_get_path;
 	Handle_cvMouseCallback = RL_REGISTER_HANDLE_SPEC(cb_cast("cvMouseCallback"), &spec, sizeof(spec));
-	if (!Handle_cvMouseCallback) return FALSE;
+	if (!IS_HANDLE_REGISTERED(Handle_cvMouseCallback)) return FALSE;
 
 	return TRUE;
 }
