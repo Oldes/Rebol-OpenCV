@@ -366,6 +366,34 @@ extern "C" {
 		return PE_USE;
 	}
 
+	// cvMat as its address, size and type, e.g. "0#1f2a3b40 640x480 CV_8UC3"
+	// (cols x rows, like mat/size). Formatted locally: no other mold may run
+	// from here.
+	int cvMat_mold(REBHOB *hob, REBSER *str) {
+		static const char *depths[TYPE_WORD_DEPTHS] = {"8U","8S","16U","16S","32S","32F","64F","16F"};
+		char buf[128];
+		int  len, n;
+		if (!str) return 0;
+		SERIES_TAIL(str) = 0;
+		Mat *mat = HOB_LIVE(hob) ? (Mat*)HOB_PTR(hob) : NULL;
+		n = snprintf(buf, sizeof(buf), "0#%lx", (unsigned long)(uintptr_t)mat);
+		if (!mat) {
+			snprintf(buf + n, sizeof(buf) - n, " released");
+		} else {
+			if (mat->dims <= 2) {
+				n += snprintf(buf + n, sizeof(buf) - n, " %dx%d", mat->cols, mat->rows);
+			} else {
+				for (int i = 0; i < mat->dims && n < (int)sizeof(buf) - 16; i++)
+					n += snprintf(buf + n, sizeof(buf) - n, i ? "x%d" : " %d", mat->size[i]);
+			}
+			int depth = mat->depth();
+			if (depth < TYPE_WORD_DEPTHS)
+				snprintf(buf + n, sizeof(buf) - n, " CV_%sC%d", depths[depth], mat->channels());
+		}
+		APPEND_STRING(str, "%s", buf);
+		return len;
+	}
+
 	int cvVideoCapture_free(void* hndl) {
 		REBHOB *hob = (REBHOB*)hndl;
 		if (!hob || !hob->data) return 0;
@@ -1832,6 +1860,29 @@ COMMAND cmd_opencv_convertTo(RXIFRM *frm, void *ctx) {
 // every build; without HighGUI they report that instead of doing nothing.
 #ifdef HAVE_OPENCV_HIGHGUI
 
+// A trackbar or mouse callback runs inside an OpenCV call (waitKey,
+// setTrackbarPos...). Its error cannot unwind through OpenCV, so it is kept
+// here and raised by the command which made that call, once it returns.
+static int Callback_Failed = 0;   // RXE_ code of the last failure, 0 = none
+
+static void do_callback(RXICBI *cbi) {
+	if (!Callback_Failed && !RL_CALLBACK(cbi))
+		Callback_Failed = GET_EXT_ERROR(&cbi->result);
+}
+
+static int raise_callback_error(RXIFRM *frm) {
+	int code = Callback_Failed;
+	Callback_Failed = 0;
+	// RXE_FAILED: the function raised an error - raise that same error.
+	if (code == RXE_FAILED
+		&& RXT_ERROR == RL_DO_STRING((REBYTE*)"system/state/last-error", 0, &RXA_ARG(frm, 1))) {
+		RXA_TYPE(frm, 1) = RXT_ERROR;
+		return RXR_ERROR_VALUE;
+	}
+	RETURN_ERROR("Trackbar or mouse callback failed!");
+}
+#define CHECK_CALLBACK  do { if (Callback_Failed) return raise_callback_error(frm); } while (0)
+
 COMMAND cmd_opencv_startWindowThread(RXIFRM *frm, void *ctx) {
 	startWindowThread();
 	return RXR_UNSET;
@@ -1863,11 +1914,13 @@ COMMAND cmd_opencv_imshow(RXIFRM *frm, void *ctx) {
 COMMAND cmd_opencv_pollKey(RXIFRM *frm, void *ctx) {
 	RXA_TYPE(frm, 1) = RXT_INTEGER;
 	RXA_ARG(frm, 1).int64 = pollKey();
+	CHECK_CALLBACK;
 	return RXR_VALUE;
 }
 
 COMMAND cmd_opencv_waitKey(RXIFRM *frm, void *ctx) {
 	RXA_ARG(frm, 1).int64 = waitKey(RXA_ARG(frm, 1).int32a); // Wait for a keystroke in the window
+	CHECK_CALLBACK;
 	return RXR_VALUE;
 }
 
@@ -1875,6 +1928,7 @@ COMMAND cmd_opencv_waitKey(RXIFRM *frm, void *ctx) {
 COMMAND cmd_opencv_namedWindow(RXIFRM *frm, void *ctx) {
 	namedWindow(ARG_String(1), WINDOW_NORMAL );
 	pollKey(); // OpenCV bug on macOS... window would not resize without it!
+	CHECK_CALLBACK;
 	return RXR_UNSET;
 }
 
@@ -1923,6 +1977,7 @@ COMMAND cmd_opencv_setWindowTitle(RXIFRM *frm, void *ctx) {
 COMMAND cmd_opencv_destroyAllWindows(RXIFRM *frm, void *ctx) {
 	destroyAllWindows();
 	pollKey();
+	CHECK_CALLBACK;
 	return RXR_UNSET;
 }
 
@@ -1945,7 +2000,7 @@ static void rebTrackbarCallback(int pos, void* userdata) {
 	RXI_TYPE(args, 1) = RXT_INTEGER;
 	args[1].int64 = pos;
 
-	RL_CALLBACK(cbi);
+	do_callback(cbi);
 }
 
 COMMAND cmd_opencv_createTrackbar(RXIFRM *frm, void *ctx) {
@@ -1975,7 +2030,7 @@ COMMAND cmd_opencv_createTrackbar(RXIFRM *frm, void *ctx) {
 		createTrackbar(*bar->name, *bar->window, NULL, ARG_Int(3), rebTrackbarCallback, hob);
 	}
 	EXCEPTION_CATCH
-
+	CHECK_CALLBACK;
 	RETURN_HANDLE(hob);
 }
 
@@ -1995,6 +2050,7 @@ COMMAND cmd_opencv_setTrackbarPos(RXIFRM *frm, void *ctx) {
 	CTX_TRACKBAR* bar = ARG_Trackbar(1);
 	if (!bar) return RXR_FALSE;
 	setTrackbarPos(*bar->name, *bar->window, ARG_Int(2));
+	CHECK_CALLBACK;
 	return RXR_VALUE;
 }
 COMMAND cmd_opencv_getTrackbarPos(RXIFRM *frm, void *ctx) {
@@ -2058,7 +2114,7 @@ static void rebMouseCallback(int event, int x, int y, int flags, void* userdata)
 	args[3].int64 = mcb->y = y;
 	args[4].int64 = mcb->flags = flags;
 
-	RL_CALLBACK(cbi);
+	do_callback(cbi);
 }
 
 COMMAND cmd_opencv_setMouseCallback(RXIFRM *frm, void *ctx) {

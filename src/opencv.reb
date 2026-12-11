@@ -41,6 +41,7 @@ int Common_mold(REBHOB *hob, REBSER *str);
 
 int cvMat_free(void *hndl);
 int cvMat_get_path(REBHOB *hob, REBCNT word, REBCNT *type, RXIARG *arg);
+int cvMat_mold(REBHOB *hob, REBSER *str);
 int cvVideoCapture_free(void *hndl);
 int cvVideoCapture_get_path(REBHOB *hob, REBCNT word, REBCNT *type, RXIARG *arg);
 int cvVideoWriter_free(void *hndl);

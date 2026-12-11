@@ -38,14 +38,16 @@ int Opencv_Init(void) {
 
 	// Every free callback takes the HOB, not the raw data pointer.
 	spec.flags = HANDLE_REQUIRES_HOB_ON_FREE;
-	spec.mold  = Common_mold;
 
 	// The pointer to the OpenCV object is stored in the data block.
 	spec.size     = sizeof(void*);
 	spec.free     = cvMat_free;
+	spec.mold     = cvMat_mold;
 	spec.get_path = cvMat_get_path;
 	Handle_cvMat  = RL_REGISTER_HANDLE_SPEC(cb_cast("cvMat"), &spec, sizeof(spec));
 	if (!Handle_cvMat) return FALSE;
+
+	spec.mold     = Common_mold;
 
 	spec.free     = cvVideoCapture_free;
 	spec.get_path = cvVideoCapture_get_path;

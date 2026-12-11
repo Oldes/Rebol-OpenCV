@@ -308,6 +308,17 @@ sub: cv/Matrix [:m1 [10x20 30x40]]
 cv/free m6
 --test-- "Freed handle reads as none"      [none? m6/size]
 
+m7: cv/Matrix [3x2 CV_8UC3]
+--test-- "mold of a matrix shows its size and type" [did find mold m7 " 3x2 CV_8UC3"]
+--test-- "mold of a pair-made matrix" [did find mold cv/Matrix 4x5 " 4x5 CV_8UC4"]
+--test-- "mold of two matrices differs by the address" [
+	m8: cv/Matrix [3x2 CV_8UC3]
+	not equal? mold m7 mold m8
+]
+cv/free m7
+cv/free m8
+--test-- "mold of a released matrix" [cv/free m7  not find mold m7 "CV_8UC3"]
+
 ;;=============================================================================
 group "Image I/O"
 ;;=============================================================================
@@ -869,6 +880,7 @@ either static? [
 		--skip-- "GUI tests (need a display)"
 	][
 		cv/namedWindow "test"
+		cv/resizeWindow "test" 300x100 
 		bar: cv/createTrackbar "bar" "test" 10
 		--test-- "createTrackbar returns a handle" [handle? bar]
 		--test-- "trackbar position round trip" [
@@ -895,7 +907,23 @@ either static? [
 		--test-- "setMouseCallback with none removes the callback" [
 			unset? cv/setMouseCallback "test" cb none
 		]
-		
+
+		cbok: object [pos: none  on-bar: func [p][pos: p]]
+		bo: cv/createTrackbar/with "bo" "test" 10 cbok 'on-bar
+		--test-- "a trackbar callback gets the position" [
+			cv/setTrackbarPos bo 7
+			is? cbok/pos 7
+		]
+		cbx: object [on-bar: func [p][if p = 5 [1 / 0]]]
+		bx: cv/createTrackbar/with "bx" "test" 10 cbx 'on-bar
+		--test-- "an error in a trackbar callback is raised" [
+			is? error-id? [cv/setTrackbarPos bx 5] 'zero-divide
+		]
+		--test-- "the next call is not affected" [
+			cv/setTrackbarPos bx 3
+			is? cv/getTrackbarPos bx 3
+		]
+
 		cv/destroyAllWindows
 	]
 ]
