@@ -156,7 +156,7 @@ cv/free mat          ;; manually released matrix
 It should be noted, that such a matrix is not usable anymore! This will fail:
 
 ```rebol
-probe cv/imshow mat  ;; will return false!
+probe error? try [cv/imshow mat]  ;; error: Invalid or released cvMat handle!
 ```
 
 ### Color space conversion
@@ -388,8 +388,11 @@ with cv [
 
     if frame: read :cam [
         ;; initialize VideoWriter (when 0 is used as codec parameter, than the output will be MJPG)
-        out: VideoWriter %tmp/out.avi 0 24 size
-        unless out [print "Failed to initialize VideoWriter!" quit]
+        try/with [out: VideoWriter %tmp/out.avi 0 24 size][
+            print "Failed to initialize VideoWriter!"
+            print system/state/last-error
+            quit
+        ]
 
         ;; grab 50 frames maximum...
         loop 50 [ 

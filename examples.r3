@@ -99,7 +99,7 @@ example "Manually releasing matrices" {
     It should be noted, that such a matrix is not usable anymore! This will fail:
 
     ```rebol
-    probe cv/imshow mat  ;; will return false!
+    probe error? try [cv/imshow mat]  ;; error: Invalid or released cvMat handle!
     ```
 }
 ;---------------------------------------------------------------------------------------

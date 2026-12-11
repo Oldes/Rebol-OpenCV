@@ -646,6 +646,10 @@ qr-big: cv/resize/with qr 600% cv/INTER_NEAREST  ;; resized so it is decodable
 	cv/imwrite %build/test-qrcode.png qr-big
 	is? cv/qrcode-decode %build/test-qrcode.png qr-data
 ]
+--test-- "qrcode-decode of a missing file is cannot-open" [
+	is? error-id? [cv/qrcode-decode %no-such-file.png] 'cannot-open
+]
+--test-- "qrcode-decode with no code is none" [none? cv/qrcode-decode cv/Matrix [64x64 CV_8UC1]]
 
 ;;=============================================================================
 group "get-property constants"
@@ -693,6 +697,55 @@ recycle
 		ajoin ["got " mold/flat/part :e 60]
 	]
 ]
+
+;;=============================================================================
+group "Invalid arguments"
+;;=============================================================================
+
+mx: cv/Matrix 4x4  cv/free mx                  ;; a released matrix
+m4: cv/Matrix [4x4 CV_8UC1]
+--test-- "released source is invalid-arg"     [is? error-id? [cv/blur mx none 3] 'invalid-arg]
+--test-- "released destination is invalid-arg, not replaced" [
+	is? error-id? [cv/blur m4 mx 3] 'invalid-arg
+]
+--test-- "none destination still makes a new matrix" [handle? cv/blur m4 none 3]
+--test-- "released kernel is invalid-arg" [
+	is? error-id? [cv/dilate m4 none mx -1x-1 1] 'invalid-arg
+]
+--test-- "released mask is invalid-arg, not ignored" [
+	is? error-id? [cv/add/mask m4 m4 none mx] 'invalid-arg
+]
+--test-- "released mask of bitwise-not" [
+	is? error-id? [cv/bitwise-not/mask m4 none mx] 'invalid-arg
+]
+--test-- "released mask of normalize" [
+	is? error-id? [cv/normalize/mask m4 none 0 255 cv/NORM_MINMAX mx] 'invalid-arg
+]
+--test-- "max with a released destination does not crash" [
+	is? error-id? [cv/max m4 m4 mx] 'invalid-arg
+]
+--test-- "min with a released destination does not crash" [
+	is? error-id? [cv/min m4 m4 mx] 'invalid-arg
+]
+--test-- "cvtColor of a released matrix"  [is? error-id? [cv/cvtColor mx none cv/COLOR_BGR2GRAY] 'invalid-arg]
+--test-- "mean of a released matrix"      [is? error-id? [cv/mean mx] 'invalid-arg]
+--test-- "minMaxLoc of a released matrix" [is? error-id? [cv/minMaxLoc mx] 'invalid-arg]
+--test-- "resize/into a released matrix"  [is? error-id? [cv/resize/into m4 2x2 mx] 'invalid-arg]
+--test-- "resize/into a live matrix" [
+	d: cv/Matrix [2x2 CV_8UC1]
+	r: cv/resize/into m4 2x2 d
+	all [r/size = 2x2  d/size = 2x2]
+]
+--test-- "get-property of a released matrix" [
+	is? error-id? [cv/get-property mx cv/MAT_SIZE] 'invalid-arg
+]
+--test-- "get-property of a foreign handle" [
+	is? error-id? [cv/get-property binary #{} cv/MAT_SIZE] 'invalid-arg
+]
+--test-- "set-property of a matrix"     [is? error-id? [cv/set-property m4 1 1.0] 'invalid-arg]
+--test-- "read from a foreign handle"   [is? error-id? [cv/read binary #{}] 'invalid-arg]
+--test-- "write to a foreign handle"    [is? error-id? [cv/write binary #{} m4] 'invalid-arg]
+--test-- "qrcode-decode of a released matrix" [is? error-id? [cv/qrcode-decode mx] 'invalid-arg]
 
 ;;=============================================================================
 group "Gabor kernel & Laplacian"
@@ -770,7 +823,13 @@ out: cv/VideoWriter %build/test-video.avi 0 24 64x48   ;; 0 = MJPG
 --test-- "VideoWriter opens" [handle? out]
 if handle? out [
 	loop 5 [cv/write out frame]
+	--test-- "write of a released matrix is invalid-arg" [
+		is? error-id? [cv/write out mx] 'invalid-arg
+	]
 	cv/free out                                        ;; flushes the file
+	--test-- "write to a released writer is invalid-arg" [
+		is? error-id? [cv/write out frame] 'invalid-arg
+	]
 ]
 
 cap: cv/VideoCapture %build/test-video.avi
@@ -809,7 +868,18 @@ either handle? cap [
 		cv/set-property cap cv/CAP_PROP_POS_FRAMES 2
 		is? cap/pos-frame 2.0
 	]
+	--test-- "read/into a released matrix is invalid-arg" [
+		is? error-id? [cv/read/into cap mx] 'invalid-arg
+	]
+	--test-- "read/into a live matrix" [
+		f: cv/Matrix 2x2
+		cv/read/into cap f
+		is? f/size 64x48
+	]
 	cv/free cap
+	--test-- "read from a released capture is invalid-arg" [
+		is? error-id? [cv/read cap] 'invalid-arg
+	]
 ][
 	--test-- "VideoCapture opens the written file" [handle? cap]
 ]
@@ -927,9 +997,18 @@ either static? [
 			cv/setTrackbarPos bar 3
 			is? cv/getTrackbarPos bar 3
 		]
-		--test-- "freed trackbar is refused" [
+		--test-- "freed trackbar is invalid-arg" [
 			cv/free bar
-			is? cv/getTrackbarPos bar false
+			is? error-id? [cv/getTrackbarPos bar] 'invalid-arg
+		]
+		--test-- "setTrackbarPos of a freed trackbar is invalid-arg" [
+			is? error-id? [cv/setTrackbarPos bar 1] 'invalid-arg
+		]
+		--test-- "imshow of a released matrix is invalid-arg" [
+			is? error-id? [cv/imshow/name mx "test"] 'invalid-arg
+		]
+		--test-- "imshow of an empty matrix is invalid-arg" [
+			is? error-id? [cv/imshow/name cv/Matrix 0x0 "test"] 'invalid-arg
 		]
 		--test-- "trackbar keeps working after another one is freed" [
 			b1: cv/createTrackbar "b1" "test" 10

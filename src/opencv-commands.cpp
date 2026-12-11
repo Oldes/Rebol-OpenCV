@@ -18,10 +18,12 @@ static const char* ERR_MAT_SPEC   = "Invalid matrix specification!";
 static const char* ERR_MAT_SIZE   = "Invalid or missing matrix size!";
 static const char* ERR_MAT_VECTOR = "Vector does not match the matrix size or type!";
 static const char* ERR_MAT_SHORT  = "Data series is too short for the matrix!";
-static const char* ERR_INVALID_MAT = "Invalid or released cvMat handle!";
 static const char* ERR_NO_EXT     = "Missing image format extension!";
 static const char* ERR_NOT_IMAGE  = "not found, or not a supported image";
 static const char* ERR_NOT_VIDEO  = "not found, or not a supported video";
+static const char* ERR_INVALID_MAT = "Invalid or released cvMat handle!";
+static const char* ERR_INVALID_HANDLE = "Invalid or released handle!";
+static const char* ERR_EMPTY_MAT  = "Empty matrix!";
 
 static char err_buff[255]; // temporary buffer used to pass an exception messages to Rebol side
 
@@ -72,9 +74,12 @@ static char err_buff[255]; // temporary buffer used to pass an exception message
 // size and type of `m` is created and stored in that frame slot. It is zeroed:
 // masked operations write only the masked elements, so the rest of a new
 // destination would otherwise be whatever was in the allocated memory.
+// Any other argument must be a live matrix (NULL otherwise).
 #define ARG_Mat_As(n,m)         (ARG_Is_Mat(n)\
 								? (Mat*)HOB_PTR(RXA_HANDLE_CONTEXT(frm, n))\
-								: (m ? initRXHandle(frm,n,new Mat(m->size(),m->type(),Scalar::all(0)),Handle_cvMat, NULL),(Mat*)HOB_PTR(RXA_HANDLE_CONTEXT(frm, n)) : NULL))
+								: ((ARG_Is_None(n) && m) ? initRXHandle(frm,n,new Mat(m->size(),m->type(),Scalar::all(0)),Handle_cvMat, NULL),(Mat*)HOB_PTR(RXA_HANDLE_CONTEXT(frm, n)) : NULL))
+// An optional matrix (a mask...): none, or a live matrix.
+#define ARG_Opt_Mat_OK(n)       (ARG_Is_None(n) || ARG_Mat(n))
 
 enum MatProperties {
 	MAT_SIZE = 1,
@@ -919,9 +924,8 @@ COMMAND cmd_opencv_get_property(RXIFRM *frm, void *ctx) {
 	int propid = RXA_INT32(frm, 2);
 	double result = 0;
 
-	if (!RXA_HANDLE_CONTEXT(frm, 1)) return RXR_FALSE;
+	if (!ARG_Is_VideoCapture(1) && !ARG_Is_Mat(1)) RETURN_BAD_ARGS(ERR_INVALID_HANDLE);
 
-	
 	if (ARG_Is_VideoCapture(1)) {
 		VideoCapture *cap = ARG_VideoCapture(1);
 		result = cap->get(propid);
@@ -998,9 +1002,6 @@ COMMAND cmd_opencv_get_property(RXIFRM *frm, void *ctx) {
 			}
 		}
 	}
-	else {
-		return RXR_NONE;
-	}
 	RXA_TYPE(frm, 1) = RXT_DECIMAL;
 	RXA_DEC64(frm, 1) = result;
 	return RXR_VALUE;
@@ -1011,13 +1012,10 @@ COMMAND cmd_opencv_set_property(RXIFRM *frm, void *ctx) {
 	double value = ARG_Double(3);
 	bool result = FALSE;
 
-	if (!RXA_HANDLE_CONTEXT(frm, 1)) return RXR_FALSE;
+	if (!ARG_Is_VideoCapture(1)) RETURN_BAD_ARGS(ERR_INVALID_HANDLE);
 
 	EXCEPTION_TRY
-	if (ARG_Is_VideoCapture(1)) {
-		VideoCapture *cap = ARG_VideoCapture(1);
-		result = cap->set(propid, value);
-	}
+	result = ARG_VideoCapture(1)->set(propid, value);
 	EXCEPTION_CATCH
 	
 	RXA_TYPE(frm, 1) = RXT_LOGIC;
@@ -1029,14 +1027,14 @@ COMMAND cmd_opencv_read(RXIFRM *frm, void *ctx) {
 	VideoCapture *cap;
 	Mat *frame;
 
-	if(!ARG_Is_VideoCapture(1))
-		return RXR_FALSE;
+	if (!ARG_Is_VideoCapture(1)) RETURN_BAD_ARGS(ERR_INVALID_HANDLE);
 
 	cap = ARG_VideoCapture(1);
 	if (!cap->isOpened()) return RXR_NONE;
 
-	frame = ARG_Mat(3); // destination
+	frame = ARG_Mat(3); // destination (/into)
 	if (!frame) {
+		if (!ARG_Is_None(3)) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 		frame = new Mat();
 		if (RXR_VALUE != initRXHandle(frm, 1, frame, Handle_cvMat, NULL))
 			return RXR_FALSE;
@@ -1054,25 +1052,22 @@ COMMAND cmd_opencv_read(RXIFRM *frm, void *ctx) {
 COMMAND cmd_opencv_write(RXIFRM *frm, void *ctx) {
 	VideoWriter *writer;
 
-	if(!ARG_Is_VideoWriter(1))
-		return RXR_FALSE;
+	if (!ARG_Is_VideoWriter(1)) RETURN_BAD_ARGS(ERR_INVALID_HANDLE);
 
 	writer = ARG_VideoWriter(1);
 	if (!writer || !writer->isOpened()) return RXR_NONE;
 
 	EXCEPTION_TRY
 	if (ARG_Is_Mat(2)) {
-		Mat *mat = ARG_Mat(2);
-		if (!mat) return RXR_FALSE;
-		writer->write(*mat);
-	} else { // input is Rebol image
+		writer->write(*ARG_Mat(2));
+	} else if (ARG_Is_Image(2)) { // input is Rebol image
 		Mat image, mat;
 		RXIARG arg = RXA_ARG(frm, 2);
 		image = Mat(arg.height, arg.width, CV_8UC4);
 		image.data = ((REBSER*)arg.series)->data;
 		image.convertTo(mat, CV_8UC3);
 		writer->write(mat);
-	}
+	} else RETURN_BAD_ARGS(ERR_INVALID_MAT);
 	EXCEPTION_CATCH
 
 	return RXR_TRUE;
@@ -1257,11 +1252,12 @@ COMMAND cmd_opencv_resize(RXIFRM *frm, void *ctx) {
 		src = new_Mat_From_Image_Arg(frm, 1); // delete before return!
 	} else RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
-	if (ARG_Is_Mat(4) && ARG_Mat(4)) { // /into handle
-		dst = ARG_Mat(4);
-	} else {
+	if (ARG_Is_None(4)) {
 		newHandle = TRUE;
 		dst = new Mat();
+	} else if (!(dst = ARG_Mat(4))) { // /into a released or foreign handle
+		if (ARG_Is_Image(1)) delete src;
+		RETURN_BAD_ARGS(ERR_INVALID_MAT);
 	}
 
 	if (ARG_Is_Pair(2)) {
@@ -1310,7 +1306,7 @@ COMMAND cmd_opencv_bilateralFilter(RXIFRM *frm, void *ctx) {
 	double sigmaSpace = ARG_Double(5);
 	int borderType    = ARG_BorderType(7);
 
-	if(!src || !dst) return RXR_FALSE;
+	if (!src || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	bilateralFilter(*src, *dst, d, sigmaColor, sigmaSpace, borderType);
@@ -1327,7 +1323,7 @@ COMMAND cmd_opencv_blur(RXIFRM *frm, void *ctx) {
 	Point anchor      = Point(-1, -1); // TODO!!
 	int borderType    = ARG_BorderType(5);
 
-	if(!src || !dst) return RXR_FALSE;
+	if (!src || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	blur(*src, *dst, ksize, anchor, borderType);
@@ -1344,7 +1340,7 @@ COMMAND cmd_opencv_dilate(RXIFRM *frm, void *ctx) {
 	Point anchor      = ARG_Point(4);
 	int iterations    = ARG_Int(5);
 
-	if(!src || !dst || !kernel) return RXR_FALSE;
+	if (!src || !dst || !kernel) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	dilate(*src, *dst, *kernel, anchor, iterations);
@@ -1361,7 +1357,7 @@ COMMAND cmd_opencv_erode(RXIFRM *frm, void *ctx) {
 	Point anchor      = ARG_Point(4);
 	int iterations    = ARG_Int(5);
 
-	if(!src || !dst || !kernel) return RXR_FALSE;
+	if (!src || !dst || !kernel) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	erode(*src, *dst, *kernel, anchor, iterations);
@@ -1380,7 +1376,7 @@ COMMAND cmd_opencv_filter2D(RXIFRM *frm, void *ctx) {
 	double delta      = ARG_Double(6);
 	int borderType    = ARG_BorderType(8);
 
-	if(!src || !dst || !kernel) return RXR_FALSE;
+	if (!src || !dst || !kernel) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	filter2D(*src, *dst, ddepth, *kernel, anchor, delta, borderType);
@@ -1398,7 +1394,7 @@ COMMAND cmd_opencv_GaussianBlur(RXIFRM *frm, void *ctx) {
 	double sigmaY     = ARG_Double(5);
 	int borderType    = ARG_BorderType(7);
 	
-	if (!dst || !src) return RXR_FALSE;
+	if (!src || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	GaussianBlur(*src, *dst, ksize, sigmaX, sigmaY, borderType);
@@ -1447,7 +1443,7 @@ COMMAND cmd_opencv_Laplacian(RXIFRM *frm, void *ctx) {
 	double delta   = ARG_Double(6);
 	int borderType = BORDER_DEFAULT;
 	
-	if (!dst || !src) return RXR_FALSE;
+	if (!src || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	Laplacian(*src, *dst, ddepth, ksize, scale, delta, borderType);
@@ -1462,7 +1458,7 @@ COMMAND cmd_opencv_medianBlur(RXIFRM *frm, void *ctx) {
 	Mat *dst       = ARG_Mat_As(2, src);
 	int ksize      = ARG_Int(3);
 	
-	if (!dst || !src) return RXR_FALSE;
+	if (!src || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	medianBlur(*src, *dst, ksize);
@@ -1483,7 +1479,7 @@ COMMAND cmd_opencv_cvtColor(RXIFRM *frm, void *ctx) {
 	Mat *dst       = ARG_Mat_As(2, src);
 	int code       = ARG_Int(3);
 
-	if (!src || !dst) return RXR_NONE;
+	if (!src || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	cvtColor(*src, *dst, code);
@@ -1503,7 +1499,7 @@ COMMAND cmd_opencv_applyColorMap(RXIFRM *frm, void *ctx) {
 	Mat *dst       = ARG_Mat_As(2, src);
 	int colormap   = ARG_Int(3);
 
-	if (!src || !dst) return RXR_NONE;
+	if (!src || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	applyColorMap(*src, *dst, colormap);
@@ -1524,7 +1520,7 @@ COMMAND cmd_opencv_Canny(RXIFRM *frm, void *ctx) {
 	double threshold1 = ARG_Double(3);
 	double threshold2 = ARG_Double(4);
 
-	if (!src || !dst) return RXR_NONE;
+	if (!src || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	Canny(*src, *dst, threshold1, threshold2);
@@ -1548,7 +1544,7 @@ COMMAND cmd_opencv_threshold(RXIFRM *frm, void *ctx) {
 	int    type   = ARG_Int(5);
 	double result;
 
-	if (!src || !dst) return RXR_NONE;
+	if (!src || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	result = threshold(*src, *dst, thresh, maxval, type);
@@ -1588,6 +1584,7 @@ static int mat_math_op(RXIFRM *frm, void *ctx, int op) {
 	double scale = 1;
 
 	if (op < 10) {
+		if (!ARG_Opt_Mat_OK(5)) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 		mask = ARG_Mat(5);
 		if(!mask)
 			mask = (Mat*)&noArray();
@@ -1596,7 +1593,7 @@ static int mat_math_op(RXIFRM *frm, void *ctx, int op) {
 		if (!ARG_Is_None(4)) scale = ARG_Double(5);
 	}
 
-	if (!src1 || !src2 || !dst ) return RXR_NONE;
+	if (!src1 || !src2 || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 	
 	EXCEPTION_TRY
 	switch (op){
@@ -1641,8 +1638,9 @@ COMMAND cmd_opencv_bitwise_not(RXIFRM *frm, void *ctx) {
 	Mat *dst  = ARG_Mat_As(2, src);
 	// Slot 3 is the /mask refinement itself, its argument is in slot 4.
 	Mat *mask = RXA_REF(frm, 3) ? ARG_Mat(4) : NULL;
+	if (RXA_REF(frm, 3) && !ARG_Opt_Mat_OK(4)) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
-	if (!src || !dst ) return RXR_NONE;
+	if (!src || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	if (mask) bitwise_not(*src, *dst, *mask);
@@ -1659,7 +1657,7 @@ COMMAND cmd_opencv_absdiff(RXIFRM *frm, void *ctx) {
 	Mat *src2    = ARG_Mat(2);
 	Mat *dst     = ARG_Mat_As(3, src1);
 
-	if(!src1 || !src2 || !dst) return RXR_NONE;
+	if (!src1 || !src2 || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	absdiff(*src1, *src2, *dst);
@@ -1677,7 +1675,7 @@ COMMAND cmd_opencv_addWeighted(RXIFRM *frm, void *ctx) {
 	double delta = ARG_Double(5); 
 	Mat *dst     = ARG_Mat_As(6, src1);
 
-	if(!src1 || !src2 || !dst) return RXR_NONE;
+	if (!src1 || !src2 || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	addWeighted(*src1, alpha, *src2, beta, delta, *dst);
@@ -1693,7 +1691,7 @@ COMMAND cmd_opencv_convertScaleAbs(RXIFRM *frm, void *ctx) {
 	double alpha = ARG_Double(3);
 	double beta  = ARG_Double(4);
 
-	if (!src || !dst) return RXR_NONE;
+	if (!src || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	convertScaleAbs(*src, *dst, alpha, beta);
@@ -1708,7 +1706,7 @@ COMMAND cmd_opencv_flip(RXIFRM *frm, void *ctx) {
 	Mat *dst     = ARG_Mat_As(2, src);
 	int flipCode = ARG_Int(3);
 
-	if (!src || !dst) return RXR_NONE;
+	if (!src || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	flip(*src, *dst, flipCode);
@@ -1723,7 +1721,7 @@ COMMAND cmd_opencv_invert(RXIFRM *frm, void *ctx) {
 	Mat *dst     = ARG_Mat_As(2, src);
 	int flipCode = ARG_Int(3);
 
-	if (!src || !dst) return RXR_NONE;
+	if (!src || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	invert(*src, *dst, flipCode);
@@ -1738,7 +1736,7 @@ COMMAND cmd_opencv_max(RXIFRM *frm, void *ctx) {
 	Mat *src2 = ARG_Mat(2);
 	Mat *dst  = ARG_Mat_As(3, src1);
 
-	if (!src1 || !src2) return RXR_NONE;
+	if (!src1 || !src2 || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	max(*src1, *src2, *dst);
@@ -1755,7 +1753,7 @@ COMMAND cmd_opencv_mean(RXIFRM *frm, void *ctx) {
 	REBSER *ser;
 	Mat *src = ARG_Mat(1);
 
-	if (!src) return RXR_NONE;
+	if (!src) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	scalar = mean(*src);
@@ -1786,7 +1784,7 @@ COMMAND cmd_opencv_min(RXIFRM *frm, void *ctx) {
 	Mat *src2 = ARG_Mat(2);
 	Mat *dst  = ARG_Mat_As(3, src1);
 
-	if (!src1 || !src2) return RXR_NONE;
+	if (!src1 || !src2 || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	min(*src1, *src2, *dst);
@@ -1803,7 +1801,7 @@ COMMAND cmd_opencv_minMaxLoc(RXIFRM *frm, void *ctx) {
 	Point minLoc; 
 	Point maxLoc;
 
-	if (!src) return RXR_NONE;
+	if (!src) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	minMaxLoc(*src, &minVal, &maxVal, &minLoc, &maxLoc);
@@ -1836,8 +1834,9 @@ COMMAND cmd_opencv_normalize(RXIFRM *frm, void *ctx) {
 	double beta       = ARG_Double(4);
 	int norm_type     = ARG_Int(5);
 	Mat *mask         = ARG_Mat(7);
+	if (!ARG_Opt_Mat_OK(7)) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
-	if(!src || !dst) return RXR_FALSE;
+	if (!src || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	if (mask)
@@ -1855,7 +1854,7 @@ COMMAND cmd_opencv_transform(RXIFRM *frm, void *ctx) {
 	Mat *dst     = ARG_Mat_As(2, src);
 	Mat *m       = ARG_Mat   (3);
 
-	if (!src || !dst || !m) return RXR_NONE;
+	if (!src || !dst || !m) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	transform(*src, *dst, *m);
@@ -1878,7 +1877,7 @@ COMMAND cmd_opencv_convertTo(RXIFRM *frm, void *ctx) {
 	double alpha = ARG_Double(4);
 	double beta  = ARG_Double(5);
 
-	if (!src || !dst) return RXR_NONE;
+	if (!src || !dst) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	EXCEPTION_TRY
 	src->convertTo(*dst, rtype, alpha, beta);
@@ -1937,7 +1936,7 @@ COMMAND cmd_opencv_imshow(RXIFRM *frm, void *ctx) {
 
 	if (image) {
 		Size size = image->size();
-		if (size.width == 0 || size.height == 0) return RXR_FALSE;
+		if (size.width == 0 || size.height == 0) RETURN_BAD_ARGS(ERR_EMPTY_MAT);
 		EXCEPTION_TRY
 		imshow(name, *image);
 		EXCEPTION_CATCH
@@ -1949,9 +1948,7 @@ COMMAND cmd_opencv_imshow(RXIFRM *frm, void *ctx) {
 		EXCEPTION_TRY
 		imshow(name, image);
 		EXCEPTION_CATCH
-	} else {
-		return RXR_FALSE;
-	}
+	} else RETURN_BAD_ARGS(ERR_INVALID_MAT);
 	return RXR_TRUE;
 }
 
@@ -2105,7 +2102,7 @@ COMMAND cmd_opencv_createTrackbar(RXIFRM *frm, void *ctx) {
 COMMAND cmd_opencv_setTrackbarMax(RXIFRM *frm, void *ctx) {
 	EXCEPTION_TRY
 	CTX_TRACKBAR* bar = ARG_Trackbar(1);
-	if (!bar) return RXR_FALSE;
+	if (!bar) RETURN_BAD_ARGS(ERR_INVALID_HANDLE);
 	setTrackbarMax(*bar->name, *bar->window, ARG_Int(2));
 	EXCEPTION_CATCH
 	return RXR_VALUE;
@@ -2113,7 +2110,7 @@ COMMAND cmd_opencv_setTrackbarMax(RXIFRM *frm, void *ctx) {
 COMMAND cmd_opencv_setTrackbarMin(RXIFRM *frm, void *ctx) {
 	EXCEPTION_TRY
 	CTX_TRACKBAR* bar = ARG_Trackbar(1);
-	if (!bar) return RXR_FALSE;
+	if (!bar) RETURN_BAD_ARGS(ERR_INVALID_HANDLE);
 	setTrackbarMin(*bar->name, *bar->window, ARG_Int(2));
 	EXCEPTION_CATCH
 	return RXR_VALUE;
@@ -2121,7 +2118,7 @@ COMMAND cmd_opencv_setTrackbarMin(RXIFRM *frm, void *ctx) {
 COMMAND cmd_opencv_setTrackbarPos(RXIFRM *frm, void *ctx) {
 	EXCEPTION_TRY
 	CTX_TRACKBAR* bar = ARG_Trackbar(1);
-	if (!bar) return RXR_FALSE;
+	if (!bar) RETURN_BAD_ARGS(ERR_INVALID_HANDLE);
 	setTrackbarPos(*bar->name, *bar->window, ARG_Int(2));
 	EXCEPTION_CATCH
 	CHECK_CALLBACK;
@@ -2130,7 +2127,7 @@ COMMAND cmd_opencv_setTrackbarPos(RXIFRM *frm, void *ctx) {
 COMMAND cmd_opencv_getTrackbarPos(RXIFRM *frm, void *ctx) {
 	EXCEPTION_TRY
 	CTX_TRACKBAR* bar = ARG_Trackbar(1);
-	if (!bar) return RXR_FALSE;
+	if (!bar) RETURN_BAD_ARGS(ERR_INVALID_HANDLE);
 	RXA_TYPE(frm, 1) = RXT_INTEGER;
 	RXA_ARG(frm, 1).int64 = getTrackbarPos(*bar->name, *bar->window);
 	EXCEPTION_CATCH
@@ -2144,7 +2141,7 @@ COMMAND cmd_opencv_selectROI(RXIFRM *frm, void *ctx) {
 
 	if (image) {
 		Size size = image->size();
-		if (size.width == 0 || size.height == 0) return RXR_FALSE;
+		if (size.width == 0 || size.height == 0) RETURN_BAD_ARGS(ERR_EMPTY_MAT);
 		EXCEPTION_TRY
 		rect = selectROI(*image);
 		EXCEPTION_CATCH
@@ -2156,9 +2153,7 @@ COMMAND cmd_opencv_selectROI(RXIFRM *frm, void *ctx) {
 		EXCEPTION_TRY
 		rect = selectROI(image);
 		EXCEPTION_CATCH
-	} else {
-		return RXR_FALSE;
-	}
+	} else RETURN_BAD_ARGS(ERR_INVALID_MAT);
 
 	REBSER *blk = (REBSER*)RL_MAKE_BLOCK(2);
 	RXIARG val;
@@ -2479,9 +2474,9 @@ COMMAND cmd_opencv_qrcode_decode(RXIFRM *frm, void *ctx) {
 		else if (ARG_Is_File(1)) {
 			String file = ARG_String(1);
 			tmp = imread(file);
-			if (tmp.empty()) return RXR_NONE;
+			if (tmp.empty()) return CANNOT_OPEN(1, ERR_NOT_IMAGE);
 		}
-		else return RXR_NONE;
+		else RETURN_BAD_ARGS(ERR_INVALID_MAT);
 		str = qrcode.detectAndDecode(tmp, corners);	
 	} else {
 		str = qrcode.detectAndDecode(*img, corners);
