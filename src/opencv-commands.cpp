@@ -49,7 +49,7 @@ static char err_buff[255]; // temporary buffer used to pass an exception message
 #define ARG_Mat(n)              (ARG_Is_Mat(n) ? (Mat*)HOB_PTR(RXA_HANDLE_CONTEXT(frm, n)) : NULL)
 #define ARG_VideoCapture(n)     ((VideoCapture*)HOB_PTR(RXA_HANDLE_CONTEXT(frm, n)))
 #define ARG_VideoWriter(n)      ((VideoWriter*)HOB_PTR(RXA_HANDLE_CONTEXT(frm, n)))
-#define ARG_Trackbar(n)         (ARG_Is_Trackbar(n) ? (CTX_TRACKBAR*)(RXA_HANDLE_CONTEXT(frm, n)->data) : NULL)
+#define ARG_Trackbar(n)         (ARG_Is_Trackbar(n) ? (CTX_TRACKBAR*)HOB_DATA(RXA_HANDLE_CONTEXT(frm, n)) : NULL)
 #define ARG_MatType(n)          (RXA_TYPE(frm,n) == RXT_INTEGER ? RXA_INT32(frm,n) : cvTypeFromWord(RXA_WORD(frm,n)))
 // reb-ext-common.h's ARG_Double reads a decimal only; this one also takes
 // an integer!, as the `number!` arguments in the specs allow.
@@ -429,8 +429,8 @@ extern "C" {
 
 	int cvTrackbar_free(void* hndl) {
 		REBHOB *hob = (REBHOB*)hndl;
-		if (!hob || !hob->data) return 0;
-		CTX_TRACKBAR *bar = (CTX_TRACKBAR*)hob->data;
+		CTX_TRACKBAR *bar = hob ? (CTX_TRACKBAR*)HOB_DATA(hob) : NULL;
+		if (!bar) return 0;
 		debug_print("GC cvTrackbar %p\n", (void*)bar);
 		delete bar->name;
 		delete bar->window;
@@ -443,8 +443,8 @@ extern "C" {
 
 	int cvMouseCallback_free(void* hndl) {
 		REBHOB *hob = (REBHOB*)hndl;
-		if (!hob || !hob->data) return 0;
-		CTX_MOUSECALLBACK *mcb = (CTX_MOUSECALLBACK*)hob->data;
+		CTX_MOUSECALLBACK *mcb = hob ? (CTX_MOUSECALLBACK*)HOB_DATA(hob) : NULL;
+		if (!mcb) return 0;
 		debug_print("GC MouseCallback class %p\n", (void*)mcb);
 		// It's not possible to remove the callback,
 		// because it could remove another one, which is already used.
@@ -459,7 +459,7 @@ extern "C" {
 
 	int cvMouseCallback_get_path(REBHOB *hob, REBCNT word, REBCNT *type, RXIARG *arg) {
 		if (!HOB_LIVE(hob)) return PE_NONE;
-		CTX_MOUSECALLBACK *mcb = (CTX_MOUSECALLBACK*)hob->data;
+		CTX_MOUSECALLBACK *mcb = (CTX_MOUSECALLBACK*)HOB_DATA(hob);
 		if (!mcb) return PE_NONE;
 
 		word = RL_FIND_WORD(Opencv_arg_words, word);
@@ -1916,7 +1916,8 @@ COMMAND cmd_opencv_destroyWindow(RXIFRM *frm, void *ctx) {
 
 static void rebTrackbarCallback(int pos, void* userdata) {
 	REBHOB* hob = (REBHOB*)userdata;
-	CTX_TRACKBAR* bar = (CTX_TRACKBAR*)hob->data;
+	if (!IS_USED_HOB(hob) || hob->sym != Handle_cvTrackbar) return;
+	CTX_TRACKBAR* bar = (CTX_TRACKBAR*)HOB_DATA(hob);
 	if (!bar) {trace("null trackbar handle!"); return;}
 	RXIARG *args = bar->args;
 	RXICBI *cbi  = bar->cbi;
@@ -1931,10 +1932,10 @@ static void rebTrackbarCallback(int pos, void* userdata) {
 
 COMMAND cmd_opencv_createTrackbar(RXIFRM *frm, void *ctx) {
 	REBHOB* hob = RL_MAKE_HANDLE_CONTEXT(Handle_cvTrackbar);
-	debug_print("new hob: %p handle: %p (cvTrackbar)\n", hob, hob->data);
 	if (hob == NULL) return RXR_FALSE;
-	
-	CTX_TRACKBAR* bar = (CTX_TRACKBAR*)hob->data;
+	debug_print("new hob: %p (cvTrackbar)\n", (void*)hob);
+
+	CTX_TRACKBAR* bar = (CTX_TRACKBAR*)HOB_DATA(hob);
 	bar->name   = new String((const char*)((REBSER*)RXA_ARG(frm, 1).series)->data);
 	bar->window = new String((const char*)((REBSER*)RXA_ARG(frm, 2).series)->data);
 	EXCEPTION_TRY
@@ -2031,7 +2032,8 @@ COMMAND cmd_opencv_selectROI(RXIFRM *frm, void *ctx) {
 
 static void rebMouseCallback(int event, int x, int y, int flags, void* userdata) {
 	REBHOB* hob = (REBHOB*)userdata;
-    CTX_MOUSECALLBACK* mcb = (CTX_MOUSECALLBACK*)hob->data;
+	if (!IS_USED_HOB(hob) || hob->sym != Handle_cvMouseCallback) return;
+	CTX_MOUSECALLBACK* mcb = (CTX_MOUSECALLBACK*)HOB_DATA(hob);
     //debug_print("mouse %p %p %p %p\n", hob, mcb, mcb->args, mcb->cbi);
 	if (!mcb) {trace("null mouseCallback handle!"); return;}
 	RXIARG *args = mcb->args;
@@ -2055,7 +2057,7 @@ COMMAND cmd_opencv_setMouseCallback(RXIFRM *frm, void *ctx) {
 		return RXR_UNSET;
 	}
 	
-	CTX_MOUSECALLBACK* mcb = (CTX_MOUSECALLBACK*)hob->data;
+	CTX_MOUSECALLBACK* mcb = (CTX_MOUSECALLBACK*)HOB_DATA(hob);
 	mcb->window = new String((const char*)((REBSER*)RXA_ARG(frm, 1).series)->data);
 	mcb->cbi    = (RXICBI*)MAKE_MEM(sizeof(RXICBI));
 	mcb->args   = (RXIARG*)MAKE_MEM(sizeof(RXIARG) * 5);

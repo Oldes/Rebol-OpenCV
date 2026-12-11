@@ -709,7 +709,22 @@ either static? [
 	]
 	--test-- "error reports missing highgui" [did find form err "no highgui"]
 ][
-	--skip-- "GUI tests (need a display)"
+	either CI? [
+		--skip-- "GUI tests (need a display)"
+	][
+		cv/namedWindow "test"
+		bar: cv/createTrackbar "bar" "test" 10
+		--test-- "createTrackbar returns a handle" [handle? bar]
+		--test-- "trackbar position round trip" [
+			cv/setTrackbarPos bar 3
+			is? cv/getTrackbarPos bar 3
+		]
+		--test-- "freed trackbar is refused" [
+			cv/free bar
+			is? cv/getTrackbarPos bar false
+		]
+		cv/destroyAllWindows
+	]
 ]
 
 summary
