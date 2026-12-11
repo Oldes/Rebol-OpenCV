@@ -41,7 +41,6 @@ extern "C" {
 #define HOB_PTR(hob)      ((hob)->handle)
 
 typedef struct ctx_trackbar {
-	int         value;
 	CV_STRING  *name;
 	CV_STRING  *window;
 	RXICBI     *cbi;

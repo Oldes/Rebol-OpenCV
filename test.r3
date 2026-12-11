@@ -723,6 +723,13 @@ either static? [
 			cv/free bar
 			is? cv/getTrackbarPos bar false
 		]
+		--test-- "trackbar keeps working after another one is freed" [
+			b1: cv/createTrackbar "b1" "test" 10
+			b2: cv/createTrackbar "b2" "test" 5
+			cv/free b2
+			cv/setTrackbarPos b1 4
+			is? cv/getTrackbarPos b1 4
+		]
 		cv/destroyAllWindows
 	]
 ]

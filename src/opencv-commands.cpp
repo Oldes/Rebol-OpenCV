@@ -1941,7 +1941,7 @@ COMMAND cmd_opencv_createTrackbar(RXIFRM *frm, void *ctx) {
 	EXCEPTION_TRY
 	if (ARG_Is_None(4)) {
 		// version without callback
-		createTrackbar(*bar->name, *bar->window, &bar->value, ARG_Int(3));
+		createTrackbar(*bar->name, *bar->window, NULL, ARG_Int(3));
 	} else {
 		// used callback
 		bar->cbi    = (RXICBI *)MAKE_MEM(sizeof(RXICBI));
@@ -1954,7 +1954,7 @@ COMMAND cmd_opencv_createTrackbar(RXIFRM *frm, void *ctx) {
 		bar->cbi->word = RXA_WORD(frm, 6);
 		bar->cbi->args = bar->args;
 		
-		createTrackbar(*bar->name, *bar->window, &bar->value, ARG_Int(3), rebTrackbarCallback, hob);
+		createTrackbar(*bar->name, *bar->window, NULL, ARG_Int(3), rebTrackbarCallback, hob);
 	}
 	EXCEPTION_CATCH
 
