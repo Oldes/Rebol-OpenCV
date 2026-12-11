@@ -177,10 +177,10 @@ jobs:
       run: ./siskin Rebol-OpenCV.nest cmake-opencv-shared-x64
 
     - name: Build 64bit Rebol OpenCV shared extension
-      run: ./siskin-x64 Rebol-OpenCV.nest --gzip -o ${{ env.REBOL_MODULES_DIR }}/opencv-shared-macos-x64.rebx opencv-shared-macos-x64
+      run: ./siskin Rebol-OpenCV.nest --gzip -o ${{ env.REBOL_MODULES_DIR }}/opencv-shared-macos-x64.rebx opencv-shared-macos-x64
 
     - name: Test shared extension
-      run: DYLD_LIBRARY_PATH=${{ env.SISKIN_INSTALL }}/x64/lib ./siskin --script test.r3 --shared
+      run: DYLD_LIBRARY_PATH=${{ env.SISKIN_INSTALL }}/x64/lib ./siskin-x64 --script test.r3 --shared
 
     - uses: actions/upload-artifact@v6
       with:
