@@ -497,6 +497,20 @@ res:  cv/add/mask src src none mask
 	all [d/binary = #{050E}  r/binary = #{050E}]
 ]
 
+--test-- "multiply without /scale" [
+	a: cv/Matrix [2x1 CV_8UC1 #{0203}]
+	r: cv/multiply a a none
+	is? r/binary #{0409}
+]
+--test-- "multiply/scale" [
+	r: cv/multiply/scale a a none 2
+	is? r/binary #{0812}
+]
+--test-- "divide/scale" [
+	r: cv/divide/scale a a none 10
+	is? r/binary #{0A0A}
+]
+
 ;;=============================================================================
 group "Matrix analysis"
 ;;=============================================================================
