@@ -1,7 +1,7 @@
 ////////////////////////////////////////////////////////////////////////
 // File: rebol-extension.h
 // Home: https://github.com/Oldes/Rebol3/
-// Date: 9-Dec-2026/16:32:52
+// Date: 11-Dec-2026/11:20:54
 // Note: This file is amalgamated from these sources:
 //
 //       reb-c.h
@@ -269,11 +269,9 @@ enum {
 #define MAX_INT_LEN     25
 #define MAX_HEX_LEN     16
 
-#ifdef ITOA64           // Integer to ascii conversion
-#define INT_TO_STR(n,s) _i64toa(n, s_cast(s), 10)
-#else
+// Integer to ascii conversion. Form_Int_Len is used on every platform -
+// it is faster than _i64toa, and the result does not depend on the C library.
 #define INT_TO_STR(n,s) Form_Int_Len(s, n, MAX_INT_LEN)
-#endif
 
 #ifdef ATOI64           // Ascii to integer conversion
 #define CHR_TO_INT(s)   _atoi64(cs_cast(s))
@@ -922,7 +920,7 @@ enum encoding_opts {
 **
 **  Title: Extension Types (Isolators)
 **  Build: 3.22.21
-**  Date:  9-Dec-2026
+**  Date:  11-Dec-2026
 **  File:  ext-types.h
 **
 **  AUTO-GENERATED FILE - Do not modify. (From: make-boot.reb)
@@ -2706,7 +2704,7 @@ typedef struct Reb_All {
 **
 **  Title: Event Types
 **  Build: 3.22.21
-**  Date:  9-Dec-2026
+**  Date:  11-Dec-2026
 **  File:  reb-evtypes.h
 **
 **  AUTO-GENERATED FILE - Do not modify. (From: make-boot.reb)
@@ -3135,6 +3133,17 @@ enum {
 #define RXI_VECTOR_COLS(tail, info) \
 	(RXI_VECTOR_ROWS(info) ? ((REBCNT)(tail) / RXI_VECTOR_ROWS(info)) : 0)
 #define RXI_VECTOR_IS_STRUCT(info) (RXI_VECTOR_TYPE(info) == VTSTRUCT)
+
+// Rows and columns of a vector argument as Rebol's `shape` reports them
+// (Vector_Rows_For in t-vector.c): a view not at its head, or an empty one,
+// is a single row. The value's info keeps the series' rows, so that HEAD of
+// it is shaped again - read the shape through these, not RXI_VECTOR_ROWS.
+#define RXI_VECTOR_VIEW_ROWS(arg, tail) \
+	(((arg)->vector.index == 0 && (tail) > 0 && RXI_VECTOR_ROWS((arg)->vector.info) > 1) \
+		? RXI_VECTOR_ROWS((arg)->vector.info) : 1)
+#define RXI_VECTOR_VIEW_COLS(arg, tail) \
+	(((REBCNT)(tail) > (arg)->vector.index ? (REBCNT)(tail) - (arg)->vector.index : 0) \
+		/ RXI_VECTOR_VIEW_ROWS(arg, tail))
 
 // Error Codes (returned in result value from some API functions):
 enum {
@@ -3727,7 +3736,7 @@ enum {
 **
 **  Title: REBOL Host and Extension API
 **  Build: 3.22.21
-**  Date:  9-Dec-2026
+**  Date:  11-Dec-2026
 **  File:  reb-lib.reb
 **
 **  AUTO-GENERATED FILE - Do not modify. (From: make-reb-lib.reb)

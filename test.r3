@@ -313,6 +313,33 @@ group "Image I/O"
 ;;=============================================================================
 
 mat: cv/imread %image/lena.jpeg
+
+v: mat/vector                                  ;; 512x512 CV_8UC3 -> shape 1536x512
+--test-- "Matrix [type :vector] inverts mat/vector" [
+	mv: cv/Matrix [CV_8UC3 :v]
+	all [mv/size = mat/size  mv/type = 'CV_8UC3  mv/binary = mat/binary]
+]
+--test-- "the type word gives the channels" [
+	mv: cv/Matrix [CV_8UC1 :v]
+	all [mv/size = 1536x512  mv/channels = 1]
+]
+--test-- "a view not at its head is one row" [
+	nv: skip v 1536
+	mv: cv/Matrix [CV_8UC3 :nv]
+	is? mv/size 261632x1
+]
+--test-- "a size pair and a matching type word" [
+	mv: cv/Matrix [512x512 CV_8UC3 :v]
+	is? mv/type 'CV_8UC3
+]
+--test-- "a type word of another depth is invalid-arg"      [is? error-id? [cv/Matrix [CV_32FC3 :v]] 'invalid-arg]
+--test-- "a type word contradicting the size"               [is? error-id? [cv/Matrix [512x512 CV_8UC1 :v]] 'invalid-arg]
+--test-- "a shaped vector without a type word needs a size" [is? error-id? [cv/Matrix [:v]] 'invalid-arg]
+--test-- "columns not divisible by the channels" [
+	vs: #(u8! 5x2 [0 0 0 0 0  0 0 0 0 0])     ;; 5 columns, 3 channels don't fit
+	is? error-id? [cv/Matrix [CV_8UC3 :vs]] 'invalid-arg
+]
+
 --test-- "imread loads image"              [handle? mat]
 --test-- "imread mat converts to image"    [image? mat/image]
 --test-- "imread grayscale" [

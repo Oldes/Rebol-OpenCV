@@ -601,6 +601,7 @@ COMMAND cmd_opencv_Matrix(RXIFRM *frm, void *ctx) {
 	REBCNT n, t;
 	REBOOL resolved;
 	REBOOL sharedBin = FALSE;
+	REBOOL typed = FALSE; // a type word was given (before a vector it fixes the channels)
 	RXIARG val;
 	Size size = Size(0,0);
 	int type = CV_8UC4;
@@ -624,6 +625,7 @@ COMMAND cmd_opencv_Matrix(RXIFRM *frm, void *ctx) {
 			else if (t == RXT_WORD) {
 				type = cvTypeFromWord(val.int32a);
 				if (type < 0) goto err_type;
+				typed = TRUE;
 			}
 			else if (t == RXT_TUPLE) {
 				if (RXT_END != RL_GET_VALUE(blk, ++n, &val)) goto err_spec;
@@ -638,21 +640,33 @@ COMMAND cmd_opencv_Matrix(RXIFRM *frm, void *ctx) {
 				sharedBin = resolved; // use shared series only if argument was passed by word or path
 			}
 			else if (t == RXT_VECTOR) {
-				// Current Rebol's vector has only one dimension,
-				// so there must be used size of the resulting matrix!
-				// The CV type is computed from the vector type and sizes.
-				bin = (REBSER*)val.series;
-				if (size.width <= 0 || size.height <= 0) goto err_size;
 				// The element type travels in the value's info since ABI 1.
 				int vecType = (int)RXI_VECTOR_TYPE(val.vector.info);
-				if (vecType < 0 || vecType > VTSF64 || (type = vecType2cvType[vecType]) < 0) goto err_vect;
+				int depth, cn;
+				bin = (REBSER*)val.series;
+				REBCNT tail = SERIES_TAIL(bin);
+				int len = (int)(tail - val.index);   // elements from the index
+				if (vecType < 0 || vecType > VTSF64 || (depth = vecType2cvType[vecType]) < 0) goto err_vect;
 
-				int depth = (bin->tail - val.index) / (size.width * size.height);
+				if (size.width <= 0 || size.height <= 0) {
+					// No size: the vector's shape gives it and the type word the
+					// channels, so [CV_8UC3 :v] inverts mat/vector.
+					if (!typed) goto err_size;
+					int rows = (int)RXI_VECTOR_VIEW_ROWS(&val, tail);
+					int cols = (int)RXI_VECTOR_VIEW_COLS(&val, tail);
+					cn = CV_MAT_CN(type);
+					if (CV_MAT_DEPTH(type) != depth || cols % cn) goto err_vect;
+					size = Size(cols / cn, rows);
+				} else {
+					// With a size the channels follow from the length; a type
+					// word, when given, must agree with it.
+					cn = len / (size.width * size.height);
+					if (typed && (CV_MAT_DEPTH(type) != depth || CV_MAT_CN(type) != cn)) goto err_vect;
+				}
+				if (cn < 1 || cn > 4) goto err_vect;
+				type = CV_MAKETYPE(depth, cn);
 				binIndex = val.index;
-				binBytes = (SERIES_TAIL(bin) - val.index) * (RXI_VECTOR_BITS(val.vector.info) / 8);
-				// `depth` here is the number of channels per element
-				if (depth < 1 || depth > 4) goto err_vect;
-				type = CV_MAKETYPE(type, depth);
+				binBytes = len * (RXI_VECTOR_BITS(val.vector.info) / 8);
 				sharedBin = resolved; // use shared series only if argument was passed by word or path
 			}
 			else if (t == RXT_HANDLE) {
