@@ -36,6 +36,7 @@ define: REB_EXT
 target-x86: [
 	;- On linux needs:  sudo apt install gcc-multilib g++-multilib
 	arch: x86
+	flags: "-m32"
 	#if macOS?   [ fail "It is not possible to make 32bit build on macos" ]
 	#if Posix?   [
 		set CMAKE_ARCH: "-DCMAKE_C_FLAGS=-m32 -DCMAKE_CXX_FLAGS=-m32"
@@ -43,7 +44,6 @@ target-x86: [
 		library: %$SISKIN_INSTALL/x86/lib/
 	]
 	#if Windows? [
-		flags: "-arch x86_64"
 		include: %$SISKIN_INSTALL/x86/include/
 		library: %$SISKIN_INSTALL/x86/Win32/vc17/lib/
 		set CMAKE_ARCH: "-A Win32 -DCMAKE_ASM_COMPILER=CMAKE_ASM_COMPILER-NOTFOUND"
@@ -128,13 +128,14 @@ include: %src/
 
 #if Windows?  [
 	compiler: clang
+	flags: "-fms-runtime-lib=dll"   ;; /MD like OpenCV (BUILD_WITH_STATIC_CRT=OFF); clang++ defaults to /MT
 	upx: on
 ]
 
 ;- Linking against the shared OpenCV libraries (installed in $SISKIN_INSTALL/<arch>)
 ;; Only the modules the extension calls - their own dependencies are resolved
 ;; by the OpenCV libraries themselves.
-opencv-dynamic: [
+opencv-shared: [
 	#if posix? [
 		library: %opencv_core
 		library: %opencv_highgui
@@ -233,11 +234,10 @@ cmake-spec: [
 		"-DINSTALL_CREATE_DISTRIB=OFF"
 		"-DOPENCV_GENERATE_PKGCONFIG=OFF"
 	;	"-DOPENCV_ENABLE_NONFREE=ON"
-		"-DOPENCV_FORCE_3RDPARTY_BUILD=ON"       ;; bundled zlib/png/jpeg/tiff/webp, built static
 	;- Components used:
 		"-DBUILD_LIST=core,imgproc,imgcodecs,highgui,videoio,objdetect"
 	;- Unused parts:
-		"-DWITH_CUDA=OFF"        ;; your Linux egg sets it ON - large, slow to build, and nothing uses it
+		"-DWITH_CUDA=OFF"        ;; large, slow to build, and nothing uses it
 		"-DWITH_OPENCL=OFF"      ;; only used through UMat, the extension uses Mat
 		"-DWITH_PROTOBUF=OFF"    ;; dnn only
 		"-DWITH_ADE=OFF"         ;; G-API only
@@ -254,7 +254,7 @@ cmake-spec: [
 	;- Video:
 		"-DWITH_FFMPEG=OFF"      ;; handle only MJPG/AVI, plus cameras through the OS backend.
 	;	"-DVIDEOIO_ENABLE_PLUGINS=OFF" ;; to build the backends into the library
-	;- Camera beckends (keep defaults)
+	;- Camera backends (keep defaults)
 	;	"-DWITH_AVFOUNDATION=OFF"   ;; macOS
 	;	"-DWITH_MSMF=OFF"           ;; Windows
 	;	"-DWITH_V4L=OFF"            ;; Linux
@@ -273,7 +273,7 @@ cmake-spec: [
 		"-DBUILD_opencv_js_bindings_generator=OFF"
 		"-DBUILD_opencv_objc_bindings_generator=OFF"
 	;- For a redistributable .rebx:
-	;	"-DOPENCV_FORCE_3RDPARTY_BUILD=ON"      ;; bundled zlib/png/jpeg/tiff/webp instead of whatever the build machine has
+		"-DOPENCV_FORCE_3RDPARTY_BUILD=ON"      ;; bundled zlib/png/jpeg/tiff/webp instead of whatever the build machine has
 	;	"-DCPU_BASELINE=SSE3"                   ;; default on x64; don't set it to AVX2 or "native", or the .rebx
 	;	"-DCPU_DISPATCH=SSE4_1;AVX2;AVX512_SKX" ;; won't load on older CPUs - dispatch still uses AVX2 at run time
 	;- Above defined based on target
@@ -286,9 +286,9 @@ cmake-static: [
 		"-DBUILD_SHARED_LIBS=OFF"
 		"-DCMAKE_POSITION_INDEPENDENT_CODE=ON"   ;; the archives end up inside a shared .rebx
 		"-DBUILD_opencv_world=ON"                ;; one library - no module link order to get right
-		"-DOPENCV_FORCE_3RDPARTY_BUILD=ON"       ;; bundled zlib/png/jpeg/tiff/webp, built static
-		"-DOPENCV_GENERATE_PKGCONFIG=OFF"        ;; opencv5.pc lists the exact static link line
-		"-DVIDEOIO_ENABLE_PLUGINS=ON"            ;; used bellow to enable external FFMPEG
+	;	"-DOPENCV_FORCE_3RDPARTY_BUILD=ON"       ;; bundled zlib/png/jpeg/tiff/webp, built static
+		"-DOPENCV_GENERATE_PKGCONFIG=OFF"
+		"-DVIDEOIO_ENABLE_PLUGINS=ON"            ;; used below to enable external FFMPEG
 	;- no highgui: windows are Rebol/GUI's job, and the .rebx needs no GTK/Cocoa UI
 	;- (given after CMAKE_COMMON, so this BUILD_LIST wins)
 		"-DBUILD_LIST=core,imgproc,imgcodecs,videoio,objdetect"
@@ -308,22 +308,22 @@ cmake-static: [
 ]
 
 eggs: only [
-	"Cmake OpenCV - x86" [
-		name: %cmake-opencv-x86
+	"Cmake OpenCV shared - x86" [
+		name: %cmake-opencv-shared-x86
 		:target-x86 :cmake-spec
 		cmd "cmake --fresh -B $SISKIN_TEMP/opencv5-x86 -S opencv/ $CMAKE_COMMON"
 		cmd "cmake --build    $SISKIN_TEMP/opencv5-x86 --config release -j 8"
 		cmd "cmake --install  $SISKIN_TEMP/opencv5-x86 --config release --prefix $SISKIN_INSTALL/x86"
 	]
-	"Cmake OpenCV - x64" [
-		name: %cmake-opencv-x64
+	"Cmake OpenCV shared - x64" [
+		name: %cmake-opencv-shared-x64
 		:target-x64 :cmake-spec
 		cmd "cmake --fresh -B $SISKIN_TEMP/opencv5-x64 -S opencv/ $CMAKE_COMMON"
 		cmd "cmake --build    $SISKIN_TEMP/opencv5-x64 --config release -j 8"
 		cmd "cmake --install  $SISKIN_TEMP/opencv5-x64 --config release --prefix $SISKIN_INSTALL/x64"
 	]
-	"Cmake OpenCV - arm64" [
-		name: %cmake-opencv-arm64
+	"Cmake OpenCV shared - arm64" [
+		name: %cmake-opencv-shared-arm64
 		:target-arm64 :cmake-spec
 		cmd "cmake --fresh -B $SISKIN_TEMP/opencv5-arm64 -S opencv/ $CMAKE_COMMON"
 		cmd "cmake --build    $SISKIN_TEMP/opencv5-arm64 --config release -j 8"
@@ -354,43 +354,43 @@ eggs: only [
 
 	;- Extension linked against the shared OpenCV libraries -----------------
 	#if Windows? [
-		"Rebol openCV extension: windows_x86" [
-			name: %opencv-windows-x86
-			:make-extension :target-x86 :opencv-dynamic
+		"Rebol OpenCV extension: windows_x86 (shared)" [
+			name: %opencv-shared-windows-x86
+			:make-extension :target-x86 :opencv-shared
 		]
-		"Rebol openCV extension: windows_x64" [
-			name: %opencv-windows-x64
-			:make-extension :target-x64 :opencv-dynamic
+		"Rebol OpenCV extension: windows_x64 (shared)" [
+			name: %opencv-shared-windows-x64
+			:make-extension :target-x64 :opencv-shared
 		]
-		"Rebol openCV extension: windows_arm64" [
-			name: %opencv-windows-arm64
-			:make-extension :target-arm64 :opencv-dynamic
+		"Rebol OpenCV extension: windows_arm64 (shared)" [
+			name: %opencv-shared-windows-arm64
+			:make-extension :target-arm64 :opencv-shared
 		]
 	]
 	#if macOS? [
-		"Rebol openCV extension: macos_x64" [
-			name: %opencv-macos-x64
-			:make-extension :target-x64 :opencv-dynamic
-			lflag: "-Wl,-install_name,@rpath/opencv-abi1-x64.rebx"
+		"Rebol OpenCV extension: macos_x64 (shared)" [
+			name: %opencv-shared-macos-x64
+			:make-extension :target-x64 :opencv-shared
+			lflag: "-Wl,-install_name,@rpath/opencv-shared-abi1-x64.rebx"
 		;	lflag: "-Wl,-rpath,$SISKIN_INSTALL/x64/lib"     ;; dev install
 			lflag: "-Wl,-rpath,@loader_path"                ;; dylibs placed next to the .rebx
 		]
-		"Rebol openCV extension: macos_arm64" [
-			name: %opencv-macos-arm64
-			:make-extension :target-arm64 :opencv-dynamic
-			lflag: "-Wl,-install_name,@rpath/opencv-abi1-arm64.rebx"
+		"Rebol OpenCV extension: macos_arm64 (shared)" [
+			name: %opencv-shared-macos-arm64
+			:make-extension :target-arm64 :opencv-shared
+			lflag: "-Wl,-install_name,@rpath/opencv-shared-abi1-arm64.rebx"
 		;	lflag: "-Wl,-rpath,$SISKIN_INSTALL/arm64/lib"   ;; dev install
 			lflag: "-Wl,-rpath,@loader_path"                ;; dylibs placed next to the .rebx
 		]
 	]
 	#if Linux? [
-		"Rebol openCV extension: linux_x86" [
-			name: %opencv-linux-x86
-			:make-extension :target-x86 :opencv-dynamic
+		"Rebol OpenCV extension: linux_x86 (shared)" [
+			name: %opencv-shared-linux-x86
+			:make-extension :target-x86 :opencv-shared
 		]
-		"Rebol openCV extension: linux_x64" [
-			name: %opencv-linux-x64
-			:make-extension :target-x64 :opencv-dynamic
+		"Rebol OpenCV extension: linux_x64 (shared)" [
+			name: %opencv-shared-linux-x64
+			:make-extension :target-x64 :opencv-shared
 		]
 	]
 
@@ -401,19 +401,19 @@ eggs: only [
 	;; Linking is safe either way - the static names (opencv_world, zlib,
 	;; libpng...) do not exist in the shared install.
 	#if Windows? [
-		"Rebol openCV extension: windows_x86 (static)" [
+		"Rebol OpenCV extension: windows_x86 (static)" [
 			name: %opencv-static-windows-x86
 			include: %$SISKIN_INSTALL/x86-static/include/
 			library: %$SISKIN_INSTALL/x86-static/x86/vc17/staticlib/
 			:make-extension :target-x86 :opencv-static
 		]
-		"Rebol openCV extension: windows_x64 (static)" [
+		"Rebol OpenCV extension: windows_x64 (static)" [
 			name: %opencv-static-windows-x64
 			include: %$SISKIN_INSTALL/x64-static/include/
 			library: %$SISKIN_INSTALL/x64-static/x64/vc17/staticlib/
 			:make-extension :target-x64 :opencv-static
 		]
-		"Rebol openCV extension: windows_arm64 (static)" [
+		"Rebol OpenCV extension: windows_arm64 (static)" [
 			name: %opencv-static-windows-arm64
 			include: %$SISKIN_INSTALL/arm64-static/include/
 			library: %$SISKIN_INSTALL/arm64-static/aarch64/vc17/staticlib/
@@ -421,14 +421,14 @@ eggs: only [
 		]
 	]
 	#if macOS? [
-		"Rebol openCV extension: macos_x64 (static)" [
+		"Rebol OpenCV extension: macos_x64 (static)" [
 			name: %opencv-static-macos-x64
 			include: %$SISKIN_INSTALL/x64-static/include/opencv5/
 			library: %$SISKIN_INSTALL/x64-static/lib/
 			library: %$SISKIN_INSTALL/x64-static/lib/opencv5/3rdparty/
 			:make-extension :target-x64 :opencv-static
 		]
-		"Rebol openCV extension: macos_arm64 (static)" [
+		"Rebol OpenCV extension: macos_arm64 (static)" [
 			name: %opencv-static-macos-arm64
 			include: %$SISKIN_INSTALL/arm64-static/include/opencv5/
 			library: %$SISKIN_INSTALL/arm64-static/lib/
@@ -438,14 +438,14 @@ eggs: only [
 		]
 	]
 	#if Linux? [
-		"Rebol openCV extension: linux_x86 (static)" [
+		"Rebol OpenCV extension: linux_x86 (static)" [
 			name: %opencv-static-linux-x86
 			include: %$SISKIN_INSTALL/x86-static/include/opencv5/
 			library: %$SISKIN_INSTALL/x86-static/lib/
 			library: %$SISKIN_INSTALL/x86-static/lib/opencv5/3rdparty/
 			:make-extension :target-x86 :opencv-static
 		]
-		"Rebol openCV extension: linux_x64 (static)" [
+		"Rebol OpenCV extension: linux_x64 (static)" [
 			name: %opencv-static-linux-x64
 			include: %$SISKIN_INSTALL/x64-static/include/opencv5/
 			library: %$SISKIN_INSTALL/x64-static/lib/

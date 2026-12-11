@@ -8,8 +8,8 @@ Rebol [
 		Writes its temporary files into %build/.
 
 		Usage:
-			r3 test.r3               ;; dynamic build
-			r3 test.r3 --static      ;; the self-contained build
+			r3 test.r3               ;; the self-contained build
+			r3 test.r3 --shared      ;; dynamic build
 			r3 test.r3 --torture     ;; with recycle/torture (finds GC errors)
 
 		Exits with 1 if any test failed, so it can gate CI.
@@ -36,15 +36,16 @@ if modules-dir: get-env 'REBOL_MODULES_DIR [
 ;; make sure that we load a fresh extension - the module directory may hold a
 ;; previously installed copy
 try [system/modules/opencv: none]
-try [system/modules/opencv-static: none]
+try [system/modules/opencv-shared: none]
 
 args: system/options/args
-static?: did find args "--static"
+? args
+static?: not find args "--shared"
 if find args "--torture" [recycle/torture] ;; to detect GC related errors
 
 ;; `import` takes its name literally (`import opencv`), so an expression
 ;; must be in parentheses
-cv: import (either static? ['opencv-static]['opencv])
+cv: import (either static? ['opencv]['opencv-shared])
 
 make-dir %build/
 
