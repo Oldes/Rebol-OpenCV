@@ -129,6 +129,7 @@ include: %src/
 #if Windows?  [
 	compiler: clang
 	flags: "-fms-runtime-lib=dll"   ;; /MD like OpenCV (BUILD_WITH_STATIC_CRT=OFF); clang++ defaults to /MT
+	lflag: "-fuse-ld=lld"           ;; the same linker everywhere
 	upx: on
 ]
 
