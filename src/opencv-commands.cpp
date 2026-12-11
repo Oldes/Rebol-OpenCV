@@ -1580,7 +1580,7 @@ COMMAND cmd_opencv_absdiff(RXIFRM *frm, void *ctx) {
 	absdiff(*src1, *src2, *dst);
 	EXCEPTION_CATCH
 
-	RXA_ARG(frm, 1) = RXA_ARG(frm, 6);
+	RXA_ARG(frm, 1) = RXA_ARG(frm, 3);
 	return RXR_VALUE;
 }
 

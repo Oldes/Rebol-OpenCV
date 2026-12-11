@@ -485,6 +485,18 @@ res:  cv/add/mask src src none mask
 --test-- "masked element computed"                       [is? res/binary/1 2]
 --test-- "unmasked element of a new destination is zero" [is? res/binary/2 0]
 
+--test-- "absdiff into a new destination" [
+	a: cv/Matrix [2x1 CV_8UC1 #{0510}]
+	b: cv/Matrix [2x1 CV_8UC1 #{0A02}]
+	r: cv/absdiff a b none
+	any [all [handle? r  r/binary = #{050E}]  ajoin ["got " mold/flat/part :r 40]]
+]
+--test-- "absdiff returns the given destination" [
+	d: cv/Matrix [2x1 CV_8UC1 #{0000}]
+	r: cv/absdiff a b d
+	all [d/binary = #{050E}  r/binary = #{050E}]
+]
+
 ;;=============================================================================
 group "Matrix analysis"
 ;;=============================================================================
