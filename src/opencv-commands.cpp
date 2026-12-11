@@ -58,7 +58,6 @@ static char err_buff[255]; // temporary buffer used to pass an exception message
 #define ARG_Int(n)              (RXA_TYPE(frm,n) == RXT_INTEGER ? RXA_INT32(frm,n) : (int)RXA_DEC64(frm,n))
 #define ARG_Size(n)             (RXA_TYPE(frm,n) == RXT_PAIR ? Size(PAIR_X(frm,n), PAIR_Y(frm,n)) : Size(RXA_INT32(frm,n), RXA_INT32(frm,n)))
 #define ARG_Point(n)            (RXA_TYPE(frm,n) == RXT_PAIR ? Point(PAIR_X(frm,n), PAIR_Y(frm,n)) : Point(RXA_INT32(frm,n), RXA_INT32(frm,n)))
-#define ARG_String(n)           (String((const char*)((REBSER*)RXA_ARG(frm, n).series)->data)) //TODO: only ansii yet!
 #define ARG_BorderType(n)       (RXA_TYPE(frm, n) == RXT_INTEGER ? RXA_INT32(frm, n) : BORDER_DEFAULT)
 
 // Destination Mat at frame n. When the argument is none, a new matrix with the
@@ -111,6 +110,22 @@ static REBCNT depthWordFromCv(int depth) {
 
 using namespace cv;
 using namespace std;
+
+// Text of a string argument (UTF-8) from its index. A file! is converted to
+// an absolute local path, so it is resolved against Rebol's current directory
+// and %/C/... works on Windows.
+static String arg_string(RXIFRM *frm, int n) {
+	if (RXA_TYPE(frm, n) == RXT_FILE) {
+		REBSER *ser = RL_TO_LOCAL_PATH(&RXA_ARG(frm, n), TRUE, TRUE);
+		if (!ser) return String();
+		return String((const char*)SERIES_DATA(ser), SERIES_TAIL(ser));
+	}
+	void  *str = NULL;
+	REBINT len = RL_GET_UTF8_STRING((REBSER*)RXA_SERIES(frm, n), RXA_INDEX(frm, n), &str);
+	if (len <= 0 || !str) return String();
+	return String((const char*)str, (size_t)len);
+}
+#define ARG_String(n)           arg_string(frm, n)
 
 // Creates a context handle of the given type holding `handle` and stores it
 // in `val`. The pointer goes INTO the data block allocated by Rebol.
@@ -1936,8 +1951,8 @@ COMMAND cmd_opencv_createTrackbar(RXIFRM *frm, void *ctx) {
 	debug_print("new hob: %p (cvTrackbar)\n", (void*)hob);
 
 	CTX_TRACKBAR* bar = (CTX_TRACKBAR*)HOB_DATA(hob);
-	bar->name   = new String((const char*)((REBSER*)RXA_ARG(frm, 1).series)->data);
-	bar->window = new String((const char*)((REBSER*)RXA_ARG(frm, 2).series)->data);
+	bar->name   = new String(ARG_String(1));
+	bar->window = new String(ARG_String(2));
 	EXCEPTION_TRY
 	if (ARG_Is_None(4)) {
 		// version without callback
@@ -2058,7 +2073,7 @@ COMMAND cmd_opencv_setMouseCallback(RXIFRM *frm, void *ctx) {
 	}
 	
 	CTX_MOUSECALLBACK* mcb = (CTX_MOUSECALLBACK*)HOB_DATA(hob);
-	mcb->window = new String((const char*)((REBSER*)RXA_ARG(frm, 1).series)->data);
+	mcb->window = new String(ARG_String(1));
 	mcb->cbi    = (RXICBI*)MAKE_MEM(sizeof(RXICBI));
 	mcb->args   = (RXIARG*)MAKE_MEM(sizeof(RXIARG) * 5);
 	CLEAR(mcb->cbi,  sizeof(RXICBI));

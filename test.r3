@@ -317,6 +317,25 @@ mat: cv/imread %image/lena.jpeg
 	is? mat-loaded/size mat/size
 ]
 
+--test-- "imread honours the string index" [
+	handle? cv/imread next "Ximage/lena.jpeg"
+]
+--test-- "imread honours the file index" [
+	handle? cv/imread next %Ximage/lena.jpeg
+]
+--test-- "imwrite takes an absolute Rebol path" [
+	file: join what-dir %build/test-abs.png
+	cv/imwrite file mat
+	did exists? file
+]
+--test-- "imread resolves a relative file against what-dir" [
+	old: what-dir
+	change-dir %image/
+	m: cv/imread %lena.jpeg
+	change-dir old
+	handle? m
+]
+
 ;;=============================================================================
 group "Multi-page TIFF"
 ;;=============================================================================
