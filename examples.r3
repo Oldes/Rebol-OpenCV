@@ -328,8 +328,11 @@ example "Saving video from the camera" {
 
         if frame: read :cam [
             ;; initialize VideoWriter (when 0 is used as codec parameter, than the output will be MJPG)
-            out: VideoWriter %tmp/out.avi 0 24 size
-            unless out [print "Failed to initialize VideoWriter!" quit]
+            try/with [out: VideoWriter %tmp/out.avi 0 24 size][
+                print "Failed to initialize VideoWriter!"
+                print system/state/last-error
+                quit
+            ]
 
             ;; grab 50 frames maximum...
             loop 50 [ 

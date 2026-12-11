@@ -358,7 +358,6 @@ v: mat/vector                                  ;; 512x512 CV_8UC3 -> shape 1536x
 	all [handle? mat-gray  1 = mat-gray/channels]
 ]
 --test-- "imread/image returns rebol image" [image? cv/imread/image %image/lena.jpeg]
---test-- "imread missing file returns none" [none? cv/imread %image/nonexistent.png]
 
 --test-- "imwrite saves file" [
 	cv/imwrite %build/test-save.png mat
@@ -415,6 +414,33 @@ v: mat/vector                                  ;; 512x512 CV_8UC3 -> shape 1536x
 	is? error-id? [cv/Matrix [:mat [10000x10000 10x10]]] 'command-fail
 ]
 --test-- "imencode without format is invalid-arg" [is? error-id? [cv/imencode "" mat] 'invalid-arg]
+
+;; --- errors ---
+--test-- "imread of a missing file is cannot-open" [
+	is? error-id? [cv/imread %no-such-file.png] 'cannot-open
+]
+--test-- "the error names the file" [
+	e: try [cv/imread %no-such-file.png]
+	all [error? e  e/arg1 = %no-such-file.png  string? e/arg2]
+]
+--test-- "imread/image of a missing file" [
+	is? error-id? [cv/imread/image %no-such-file.png] 'cannot-open
+]
+--test-- "imread of a file which is not an image" [
+	write %tmp-not-image.png "hello"
+	also is? error-id? [cv/imread %tmp-not-image.png] 'cannot-open
+		delete %tmp-not-image.png
+]
+--test-- "imreadmulti of a missing file" [
+	is? error-id? [cv/imreadmulti %no-such-file.tiff] 'cannot-open
+]
+--test-- "imwrite into a missing folder is write-error" [
+	is? error-id? [cv/imwrite %no-such-dir/x.png cv/Matrix 4x4] 'write-error
+]
+--test-- "imwrite of a released matrix is invalid-arg" [
+	m: cv/Matrix 4x4  cv/free m
+	is? error-id? [cv/imwrite %x.png m] 'invalid-arg
+]
 
 ;;=============================================================================
 group "Multi-page TIFF"
@@ -729,6 +755,16 @@ group "Vectors (element type travels in the value since ABI 1)"
 group "Video"
 ;;=============================================================================
 
+--test-- "VideoCapture of a missing file is cannot-open" [
+	is? error-id? [cv/VideoCapture %no-such-file.avi] 'cannot-open
+]
+--test-- "VideoCapture of a missing camera is none" [
+	none? cv/VideoCapture 99
+]
+--test-- "VideoWriter into a missing folder is cannot-open" [
+	is? error-id? [cv/VideoWriter %no-such-dir/x.avi 0 25 64x48] 'cannot-open
+]
+
 frame: cv/resize mat 64x48
 out: cv/VideoWriter %build/test-video.avi 0 24 64x48   ;; 0 = MJPG
 --test-- "VideoWriter opens" [handle? out]
@@ -817,8 +853,12 @@ png: cv/imencode %.png mat
 	img: cv/imdecode/image cv/imencode %.png m16
 	is? first img/1 255
 ]
---test-- "imdecode of garbage returns none"      [none? cv/imdecode #{00010203}]
---test-- "imdecode of empty binary returns none" [none? cv/imdecode #{}]
+--test-- "imdecode of invalid data is bad-media" [
+	is? error-id? [cv/imdecode #{0102030405}] 'bad-media
+]
+--test-- "imdecode of empty data is bad-media" [
+	is? error-id? [cv/imdecode #{}] 'bad-media
+]
 
 ;;=============================================================================
 group "Rebol codecs"

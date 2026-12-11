@@ -20,6 +20,8 @@ static const char* ERR_MAT_VECTOR = "Vector does not match the matrix size or ty
 static const char* ERR_MAT_SHORT  = "Data series is too short for the matrix!";
 static const char* ERR_INVALID_MAT = "Invalid or released cvMat handle!";
 static const char* ERR_NO_EXT     = "Missing image format extension!";
+static const char* ERR_NOT_IMAGE  = "not found, or not a supported image";
+static const char* ERR_NOT_VIDEO  = "not found, or not a supported video";
 
 static char err_buff[255]; // temporary buffer used to pass an exception messages to Rebol side
 
@@ -132,6 +134,36 @@ static String arg_string(RXIFRM *frm, int n) {
 	return String((const char*)str, (size_t)len);
 }
 #define ARG_String(n)           arg_string(frm, n)
+
+// Raises system/catalog/errors/<type>/<id>, with the command's argument n as
+// arg1 (0 = none) and the reason (may be NULL) as arg2.
+static int raise_catalog_error(RXIFRM *frm, const char *type, const char *id, int n, const char *reason) {
+	RXIARG args[3];
+	int count = 0;
+	memset(args, 0, sizeof(args));
+	if (n) {
+		args[++count] = RXA_ARG(frm, n);
+		RXI_TYPE(args, count) = RXA_TYPE(frm, n);
+	}
+	if (reason) {
+		size_t len = strlen(reason);
+		REBSER *str = (REBSER*)RL_MAKE_STRING((u32)len, FALSE);
+		if (str) {
+			memcpy(str->data, reason, len);
+			SERIES_TAIL(str) = (REBLEN)len;
+			args[++count].series = str;          // index 0 (cleared above)
+			RXI_TYPE(args, count) = RXT_STRING;
+		}
+	}
+	RXI_COUNT(args) = count;
+	// The arguments are read before slot 1 is written.
+	if (!RL_MAKE_ERROR(&RXA_ARG(frm, 1), (const REBYTE*)type, (const REBYTE*)id, args))
+		RETURN_ERROR(reason ? reason : id);
+	RXA_TYPE(frm, 1) = RXT_ERROR;
+	return RXR_ERROR_VALUE;
+}
+#define CANNOT_OPEN(n, reason) raise_catalog_error(frm, "access", "cannot-open", n, reason)
+
 
 // Creates a context handle of the given type holding `handle` and stores it
 // in `val`. The pointer goes INTO the data block allocated by Rebol.
@@ -814,31 +846,30 @@ err_vect:
 }
 
 COMMAND cmd_opencv_VideoCapture(RXIFRM *frm, void *ctx) {
-	VideoCapture *cap;
+	VideoCapture *cap = NULL;
+	bool opened = false;
 
 	EXCEPTION_TRY
-
 	cap = new VideoCapture();
-
 	if (RXA_TYPE(frm, 1) == RXT_INTEGER) {
 		cap->open(ARG_Int(1), CAP_ANY);
 	} else {
 		cap->open(ARG_String(1), CAP_ANY);
 	}
-
+	opened = cap->isOpened();
 	EXCEPTION_CATCH
-	
-	debug_print("cap %p\n", cap);
-	if (!cap->isOpened()) {
-		cap->release();
-		return RXR_FALSE;
-	}
 
+	if (!opened) {
+		delete cap;
+		if (RXA_TYPE(frm, 1) == RXT_INTEGER) return RXR_NONE; // no such camera
+		return CANNOT_OPEN(1, ERR_NOT_VIDEO);
+	}
 	return initRXHandle(frm, 1, cap, Handle_cvVideoCapture, NULL);
 }
 
 COMMAND cmd_opencv_VideoWriter(RXIFRM *frm, void *ctx) {
-	VideoWriter *writer;
+	VideoWriter *writer = NULL;
+	bool opened = false;
 
 	String name  = ARG_String(1);
 	int    codec = ARG_Int(2);
@@ -846,20 +877,16 @@ COMMAND cmd_opencv_VideoWriter(RXIFRM *frm, void *ctx) {
 	Size   size  = ARG_Size(4);
 
 	EXCEPTION_TRY
-
 	if (!codec) codec = VideoWriter::fourcc('M', 'J', 'P', 'G');
-
 	writer = new VideoWriter();
-
 	writer->open(name, codec, fps, size, true);
-	if (!writer->isOpened()) {
-		puts("Not opened!");
-		writer->release();
-		return RXR_FALSE;
-	}
-
+	opened = writer->isOpened();
 	EXCEPTION_CATCH
 
+	if (!opened) {
+		delete writer;
+		return CANNOT_OPEN(1, "cannot create the file, or the codec is not available");
+	}
 	return initRXHandle(frm, 1, writer, Handle_cvVideoWriter, NULL);
 }
 
@@ -1063,19 +1090,21 @@ COMMAND cmd_opencv_imread(RXIFRM *frm, void *ctx) {
 
 	EXCEPTION_TRY
 	image = imread(filename, flags);
-	if (image.empty()) return RXR_NONE;
+	EXCEPTION_CATCH
+	if (image.empty()) return CANNOT_OPEN(1, ERR_NOT_IMAGE);
+
+	EXCEPTION_TRY
 	if (ARG_Is_None(2)) {
 		Mat *result = new Mat(image);
 		if (RXR_VALUE != initRXHandle(frm, 1, result, Handle_cvMat, NULL))
 			return RXR_FALSE;
 	}
 	else {
+		// a channel count an image! cannot hold
 		if (!mat2image(image, &RXA_ARG(frm, 1))) return RXR_NONE;
 		RXA_TYPE(frm, 1) = RXT_IMAGE;
 	}
-	
 	EXCEPTION_CATCH
-
 	return RXR_VALUE;
 }
 
@@ -1085,7 +1114,7 @@ COMMAND cmd_opencv_imreadmulti(RXIFRM *frm, void *ctx) {
 	int flags = (ARG_Is_Integer(4) ? RXA_INT32(frm,4) : IMREAD_UNCHANGED);
 
 	EXCEPTION_TRY
-	if (!imreadmulti(filename, images, flags)) return RXR_FALSE;
+	if (!imreadmulti(filename, images, flags)) return CANNOT_OPEN(1, ERR_NOT_IMAGE);
 
 	int num = (int)images.size();
 	REBSER *blk = (REBSER*)RL_MAKE_BLOCK(num);
@@ -1122,7 +1151,7 @@ COMMAND cmd_opencv_imwrite(RXIFRM *frm, void *ctx) {
 	params_from_block(frm, 4, params);
 
 	if (ARG_Is_Mat(2)) {
-		if (!ARG_Mat(2)) return RXR_FALSE;
+		if (!ARG_Mat(2)) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 		result = imwrite(name, *ARG_Mat(2), params);
 	} else if(ARG_Is_Image(2)) { // input is Rebol image
 		Mat image;
@@ -1130,10 +1159,12 @@ COMMAND cmd_opencv_imwrite(RXIFRM *frm, void *ctx) {
 		image = Mat(arg.height, arg.width, CV_8UC4);
 		image.data = ((REBSER*)arg.series)->data;
 		result = imwrite(name, image, params);
-	}
+	} else RETURN_BAD_ARGS(ERR_INVALID_MAT);
 	EXCEPTION_CATCH
 
-	return result ? RXR_VALUE : RXR_FALSE;
+	if (!result)
+		return raise_catalog_error(frm, "access", "write-error", 1, "OpenCV could not write the image");
+	return RXR_VALUE;
 }
 
 COMMAND cmd_opencv_imdecode(RXIFRM *frm, void *ctx) {
@@ -1142,13 +1173,15 @@ COMMAND cmd_opencv_imdecode(RXIFRM *frm, void *ctx) {
 	int flags = (ARG_Is_Integer(4) ? RXA_INT32(frm,4) : IMREAD_UNCHANGED);
 	Mat image;
 
-	if (index >= SERIES_TAIL(bin)) return RXR_NONE;
+	if (index >= SERIES_TAIL(bin))
+		return raise_catalog_error(frm, "access", "bad-media", 0, NULL);
 
 	EXCEPTION_TRY
 	// Wraps the binary from its index - no copy.
 	Mat buf(1, (int)(SERIES_TAIL(bin) - index), CV_8UC1, SERIES_SKIP(bin, index));
 	image = imdecode(buf, flags);
-	if (image.empty()) return RXR_NONE;
+	if (image.empty())
+		return raise_catalog_error(frm, "access", "bad-media", 0, NULL);
 	if (ARG_Is_None(2)) {
 		if (RXR_VALUE != initRXHandle(frm, 1, new Mat(image), Handle_cvMat, NULL))
 			return RXR_FALSE;
