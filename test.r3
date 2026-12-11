@@ -886,6 +886,16 @@ either static? [
 			cv/setTrackbarPos b1 4
 			is? cv/getTrackbarPos b1 4
 		]
+
+		cb: object [on-mouse: func [event x y flags][]]
+		--test-- "setMouseCallback returns a handle" [
+			mh: cv/setMouseCallback "test" cb 'on-mouse
+			all [handle? mh  integer? mh/x  pair? mh/pos]
+		]
+		--test-- "setMouseCallback with none removes the callback" [
+			unset? cv/setMouseCallback "test" cb none
+		]
+		
 		cv/destroyAllWindows
 	]
 ]

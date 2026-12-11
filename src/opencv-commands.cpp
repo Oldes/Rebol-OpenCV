@@ -1976,12 +1976,7 @@ COMMAND cmd_opencv_createTrackbar(RXIFRM *frm, void *ctx) {
 	}
 	EXCEPTION_CATCH
 
-	RXA_HANDLE(frm, 1) = hob;
-	RXA_HANDLE_TYPE(frm, 1) = hob->sym;
-	RXA_HANDLE_FLAGS(frm, 1) = hob->flags;
-	RXA_TYPE(frm, 1) = RXT_HANDLE;
-
-	return RXR_VALUE;
+	RETURN_HANDLE(hob);
 }
 
 COMMAND cmd_opencv_setTrackbarMax(RXIFRM *frm, void *ctx) {
@@ -2067,14 +2062,14 @@ static void rebMouseCallback(int event, int x, int y, int flags, void* userdata)
 }
 
 COMMAND cmd_opencv_setMouseCallback(RXIFRM *frm, void *ctx) {
-	REBHOB* hob = RL_MAKE_HANDLE_CONTEXT(Handle_cvMouseCallback);
-	if (hob == NULL) return RXR_FALSE;
-
 	if (ARG_Is_None(3)) {
 		setMouseCallback(ARG_String(1), NULL);
 		return RXR_UNSET;
 	}
-	
+
+	REBHOB* hob = RL_MAKE_HANDLE_CONTEXT(Handle_cvMouseCallback);
+	if (hob == NULL) return RXR_FALSE;
+
 	CTX_MOUSECALLBACK* mcb = (CTX_MOUSECALLBACK*)HOB_DATA(hob);
 	mcb->window = new String(ARG_String(1));
 	mcb->cbi    = (RXICBI*)MAKE_MEM(sizeof(RXICBI));
@@ -2095,11 +2090,7 @@ COMMAND cmd_opencv_setMouseCallback(RXIFRM *frm, void *ctx) {
 
 	setMouseCallback(*mcb->window, rebMouseCallback, hob);
 
-	RXA_HANDLE(frm, 1) = hob;
-	RXA_HANDLE_TYPE(frm, 1) = hob->sym;
-	RXA_HANDLE_FLAGS(frm, 1) = hob->flags;
-	RXA_TYPE(frm, 1) = RXT_HANDLE;
-	return RXR_VALUE;
+	RETURN_HANDLE(hob);
 }
 
 #else // !HAVE_OPENCV_HIGHGUI
