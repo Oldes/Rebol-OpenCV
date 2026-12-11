@@ -129,7 +129,7 @@ jobs:
 ####### - it's slow and often not available on Github              #####
 ########################################################################
   macos-x64:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.run_attempt > 1
     runs-on: macos-latest
     steps:
     - name: Checkout repository
@@ -188,7 +188,7 @@ jobs:
         path: ${{ env.REBOL_MODULES_DIR }}/*.rebx.gz
 
   macos-arm:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' || github.run_attempt > 1
     runs-on: macos-latest
     steps:
     - name: Checkout repository
