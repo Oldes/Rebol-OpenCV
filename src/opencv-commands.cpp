@@ -1018,16 +1018,8 @@ COMMAND cmd_opencv_imread(RXIFRM *frm, void *ctx) {
 			return RXR_FALSE;
 	}
 	else {
-		REBSER* reb_image;
-		cvtColor(image, image, COLOR_BGR2BGRA);
-		reb_image = (REBSER *)RL_MAKE_IMAGE(image.cols, image.rows);
-		memcpy(reb_image->data, image.data, 4*image.cols*image.rows);
-
+		if (!mat2image(image, &RXA_ARG(frm, 1))) return RXR_NONE;
 		RXA_TYPE(frm, 1) = RXT_IMAGE;
-		RXA_ARG(frm, 1).width  = image.cols;
-		RXA_ARG(frm, 1).height = image.rows;
-		RXA_ARG(frm, 1).image  = reb_image;
-		RXA_IMAGE_INDEX(frm, 1) = 0;
 	}
 	
 	EXCEPTION_CATCH
@@ -1041,37 +1033,31 @@ COMMAND cmd_opencv_imreadmulti(RXIFRM *frm, void *ctx) {
 	int flags = (ARG_Is_Integer(4) ? RXA_INT32(frm,4) : IMREAD_UNCHANGED);
 
 	EXCEPTION_TRY
-	if (!imreadmulti(filename, images, flags)) return RXR_FALSE;	
-	EXCEPTION_CATCH
+	if (!imreadmulti(filename, images, flags)) return RXR_FALSE;
 
-	int n;
 	int num = (int)images.size();
 	REBSER *blk = (REBSER*)RL_MAKE_BLOCK(num);
 	RXIARG val;
 
-	if (ARG_Is_None(2)) {
-		Mat *image;
-		for (n = 0; n < num; n++) {
-			image = new Mat(images[n]);
-			initRXHandleArg(&val, image, Handle_cvMat, NULL);
+	for (int n = 0; n < num; n++) {
+		if (ARG_Is_None(2)) {
+			initRXHandleArg(&val, new Mat(images[n]), Handle_cvMat, NULL);
 			RL_SET_VALUE(blk, n, val, RXT_HANDLE);
 		}
-	} else {
-		Mat image;
-		REBSER* reb_image;
-		for (n = 0; n < num; n++) {
-			cvtColor(images[n], image, COLOR_BGR2BGRA);
-			reb_image = (REBSER *)RL_MAKE_IMAGE(image.cols, image.rows);
-			memcpy(reb_image->data, image.data, 4*image.cols*image.rows);
-			val.width  = image.cols;
-			val.height = image.rows;
-			val.image  = reb_image;
-			val.image_index = 0;
+		else if (mat2image(images[n], &val)) {
 			RL_SET_VALUE(blk, n, val, RXT_IMAGE);
 		}
+		else {
+			// a page with a channel count an image! cannot hold
+			val.int64 = 0;
+			RL_SET_VALUE(blk, n, val, RXT_NONE);
+		}
 	}
-	RXA_TYPE(frm, 1) = RXT_BLOCK;
+	RXA_TYPE  (frm, 1) = RXT_BLOCK;
 	RXA_SERIES(frm, 1) = blk;
+	RXA_INDEX (frm, 1) = 0;
+	EXCEPTION_CATCH
+
 	return RXR_VALUE;
 }
 

@@ -336,6 +336,29 @@ mat: cv/imread %image/lena.jpeg
 	handle? m
 ]
 
+--test-- "imread/image of a grayscale read" [
+	img: cv/imread/image/with %image/lena.jpeg cv/IMREAD_GRAYSCALE
+	any [all [image? img  img/size = mat/size]  ajoin ["got " mold/flat/part :img 40]]
+]
+--test-- "imread/image of a 16-bit PNG is scaled to 8 bits" [
+	cv/imwrite %build/test-16.png cv/Matrix [4x4 CV_16UC1 #{FFFF}]
+	img: cv/imread/image %build/test-16.png
+	any [all [image? img  255 = first img/1]  ajoin ["got " mold/flat/part :img 40]]
+]
+--test-- "imread/image of a grayscale read has the gray pixels" [
+	gray-mat: cv/imread/with %image/lena.jpeg cv/IMREAD_GRAYSCALE
+	img: cv/imread/image/with %image/lena.jpeg cv/IMREAD_GRAYSCALE
+	any [img = gray-mat/image  "pixels differ"]
+]
+--test-- "imread/image of a 16-bit PNG is scaled to 8 bits" [
+	cv/imwrite %build/test-16.png cv/Matrix [2x1 CV_16UC1 #{0000FFFF}]
+	img: cv/imread/image %build/test-16.png
+	any [
+		all [image? img  img/1 = 0.0.0.255  img/2 = 255.255.255.255]
+		ajoin ["got " mold/flat/part :img 60]
+	]
+]
+
 ;;=============================================================================
 group "Multi-page TIFF"
 ;;=============================================================================
@@ -346,6 +369,12 @@ pages: cv/imreadmulti %image/2page.tiff
 pages: cv/imreadmulti/image %image/2page.tiff
 --test-- "imreadmulti/image returns 2 pages" [is? length? pages 2]
 --test-- "imreadmulti/image pages are images" [all [image? pages/1  image? pages/2]]
+
+--test-- "imreadmulti block starts at its head" [is? index? cv/imreadmulti %image/2page.tiff 1]
+--test-- "imreadmulti/image of grayscale pages" [
+	pages: cv/imreadmulti/image/with %image/2page.tiff cv/IMREAD_GRAYSCALE
+	all [2 = length? pages  image? pages/1  image? pages/2]
+]
 
 ;;=============================================================================
 group "Color conversion"
