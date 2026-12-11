@@ -1,7 +1,7 @@
 ////////////////////////////////////////////////////////////////////////
 // File: rebol-extension.h
 // Home: https://github.com/Oldes/Rebol3/
-// Date: 11-Dec-2026/11:20:54
+// Date: 11-Dec-2026/16:46:42
 // Note: This file is amalgamated from these sources:
 //
 //       reb-c.h
@@ -4017,12 +4017,21 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **	Load a string and evaluate the resulting block.
 **
 **	Returns:
-**		The datatype of the result (RXT_UNSUPPORTED for a type extensions cannot receive).
+**		The datatype of the result (RXT_UNSUPPORTED for a type extensions
+**		cannot receive); -RXT_ERROR when the load or the evaluation raised
+**		an error (result then holds the error!, which is also stored in
+**		system/state/last-error).
 **	Arguments:
 **		text - A null terminated UTF-8 (or ASCII) string to transcode
 **			into a block and evaluate.
 **		flags - set to zero for now
-**		result - value returned from evaluation.
+**		result - value returned from evaluation (may be NULL)
+**	Notes:
+**		Called from a command or a callback, an error never unwinds
+**		through the caller's C code, and the caller's TRY still works
+**		afterwards. HALT and QUIT still stop the evaluation as usual.
+**		At the top level (the host's console) it is the handler of
+**		HALT and QUIT itself.
 **
 */
 
@@ -5418,6 +5427,10 @@ RL_API u32 RL_Get_Field_Sym(REBSER *obj, u32 index);
 // Tests that argument `n` is a handle of the registered type `t`.
 #define FRM_IS_HANDLE(n, t)   (RXA_TYPE(frm,n) == RXT_HANDLE && RXA_HANDLE_TYPE(frm, n) == t)
 
+// TRUE when RL_REGISTER_HANDLE_SPEC (or RL_REGISTER_HANDLE) succeeded. They
+// report a refused spec with NOT_FOUND, not zero; zero is also caught, so
+// a handle type variable which was never registered fails the check too.
+#define IS_HANDLE_REGISTERED(sym)  ((sym) != NOT_FOUND && (sym) != 0)
 
 /***********************************************************************
 **  Returning

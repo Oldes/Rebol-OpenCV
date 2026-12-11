@@ -31,7 +31,7 @@ REBCNT Handle_cvMouseCallback = 0;
 
 
 // Returns plain TRUE/FALSE, NOT an RXR_* code: RXR_FALSE is 3, which is
-// truthy in C. The generated handler maps the result onto RXR_TRUE/RXR_FALSE.
+// truthy in C. The generated handler raises an error on FALSE, so the import fails
 int Opencv_Init(void) {
 	REBHSP spec;
 	CLEARS(&spec);

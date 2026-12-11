@@ -1,7 +1,7 @@
 REBOL [
 	Title:   "Universal Rebol extension code generator"
 	Name:    make-extension
-	Version: 0.7.0
+	Version: 0.8.0
 	Author:  @Oldes
 	Purpose: {
 		Generates the C header and command-table sources of a Rebol
@@ -288,7 +288,7 @@ build-extension: function [
 	src:  load/header file
 	hdr:  take src
 	spec: construct src
-	?? spec
+	;?? spec
 
 	unless dir [dir: first split-path file]
 
@@ -407,11 +407,14 @@ build-extension: function [
 	]
 
 	;; <Prefix>_Init() returns plain TRUE/FALSE - NOT an RXR_* code, since
-	;; RXR_FALSE is 3 and would read as true in C.
+	;; RXR_FALSE is 3 and would read as true in C. A failed init raises an
+	;; error: the mezzanine does not look at the result of `_init`, so a
+	;; FALSE would load a module whose commands cannot work.
 	init-fn: ajoin [
 		"^/int " fn-prefix "_init(RXIFRM *frm, void *ctx) {^/"
 		body
-		"^-return " ext-cap1 "_Init() ? RXR_TRUE : RXR_FALSE;^/}^/"
+		{^-if (!} ext-cap1 {_Init()) RETURN_ERROR("} ext-name { extension failed to initialize!");^/}
+		"^-return RXR_TRUE;^/}^/"
 	]
 
 	;-- commands ---------------------------------------------------------------
@@ -420,6 +423,15 @@ build-extension: function [
 	cmd-dispatch: copy ""
 
 	foreach [cmd cmd-spec] commands [
+		;; Every argument, refinement and refinement argument takes one of
+		;; the MAX_RXI_ARGS (15) slots of the command frame.
+		slots: 0
+		foreach v cmd-spec [if any-word? v [slots: slots + 1]]
+		if slots > 15 [
+			cause-error 'user 'message ajoin [
+				"Command `" cmd "` needs " slots " argument slots; at most 15 fit the frame"
+			]
+		]
 		append reb-code ajoin [lf cmd ": command "]
 		new-line/all cmd-spec false
 		append/only reb-code mold cmd-spec
@@ -634,9 +646,12 @@ if all [
 	src: attempt [to-real-file src]
 ][
 	case [
-		pos: find args "--commands" [build-extension/commands-md src file-after pos]
-		pos: find args "--readme"   [build-extension/readme      src file-after pos]
-		true                        [build-extension src]
+		pos: any [find args '--commands find args "--commands"]
+			[build-extension/commands-md src file-after pos]
+		pos: any [find args '--readme   find args "--readme"  ]
+			[build-extension/readme      src file-after pos]
+		true
+			[build-extension src]
 	]
 ]
 
