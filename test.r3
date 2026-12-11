@@ -666,6 +666,14 @@ either handle? cap [
 		cv/read cap
 		is? cap/pos-frame 1.0
 	]
+	--test-- "set-property with a decimal value" [
+		cv/set-property cap cv/CAP_PROP_POS_FRAMES 3.0
+		is? cap/pos-frame 3.0
+	]
+	--test-- "set-property with an integer value" [
+		cv/set-property cap cv/CAP_PROP_POS_FRAMES 2
+		is? cap/pos-frame 2.0
+	]
 	cv/free cap
 ][
 	--test-- "VideoCapture opens the written file" [handle? cap]

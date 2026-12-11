@@ -929,7 +929,7 @@ COMMAND cmd_opencv_get_property(RXIFRM *frm, void *ctx) {
 
 COMMAND cmd_opencv_set_property(RXIFRM *frm, void *ctx) {
 	int propid   = RXA_INT32(frm, 2);
-	double value = RXA_DEC64(frm, 3);
+	double value = ARG_Double(3);
 	bool result = FALSE;
 
 	if (!RXA_HANDLE_CONTEXT(frm, 1)) return RXR_FALSE;
