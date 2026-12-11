@@ -24,6 +24,7 @@ static const char* ERR_NOT_VIDEO  = "not found, or not a supported video";
 static const char* ERR_INVALID_MAT = "Invalid or released cvMat handle!";
 static const char* ERR_INVALID_HANDLE = "Invalid or released handle!";
 static const char* ERR_EMPTY_MAT  = "Empty matrix!";
+static const char* ERR_HANDLE_TYPE = "Handle type is not registered!";
 
 static char err_buff[255]; // temporary buffer used to pass an exception messages to Rebol side
 
@@ -171,22 +172,27 @@ static int raise_catalog_error(RXIFRM *frm, const char *type, const char *id, in
 
 
 // Creates a context handle of the given type holding `handle` and stores it
-// in `val`. The pointer goes INTO the data block allocated by Rebol.
-static int initRXHandleArg(RXIARG* val, void* handle, REBCNT type, REBSER* ser) {
+// in `val`. The pointer is kept in the hob's inline data slot.
+// RL_MAKE_HANDLE_CONTEXT returns NULL only for a type which is not registered
+// (out of memory raises an error in the core), so FALSE means a broken init.
+static REBOOL initRXHandleArg(RXIARG* val, void* handle, REBCNT type, REBSER* ser) {
 	REBHOB* hob = RL_MAKE_HANDLE_CONTEXT(type);
-	if (hob == NULL) return RXR_FALSE;
+	if (hob == NULL) return FALSE;
 	debug_print("new hob: %p handle: %p\n", (void*)hob, handle);
 	HOB_PTR(hob) = handle;
 	hob->series = ser;
 	val->handle.ptr   = hob;
 	val->handle.type  = type;
 	val->handle.flags = hob->flags;
-	return RXR_VALUE;
+	return TRUE;
 }
 
+// The same into frame slot `index`; returns RXR_VALUE, or raises an error.
 static int initRXHandle(RXIFRM *frm, int index, void* handle, REBCNT type, REBSER* ser) {
+	if (!initRXHandleArg(&RXA_ARG(frm, index), handle, type, ser))
+		RETURN_ERROR(ERR_HANDLE_TYPE);
 	RXA_TYPE(frm, index) = RXT_HANDLE;
-	return initRXHandleArg(&RXA_ARG(frm, index), handle, type, ser);
+	return RXR_VALUE;
 }
 
 static Mat* new_Mat_From_Image_Arg(RXIFRM *frm, int index) {
@@ -248,7 +254,8 @@ static REBOOL mat2vector(Mat *mat, RXIARG *arg) {
 
 // Makes a new Rebol image! (8-bit BGRA) from a matrix of any depth with 1, 3
 // or 4 channels. 16-bit values are scaled to 8 bits, floating point ones are
-// expected in 0.0-1.0. Returns FALSE for other channel counts.
+// expected in 0.0-1.0. Returns FALSE for other channel counts, and for a
+// matrix larger than an image! may be (65535 pixels wide or high).
 static REBOOL mat2image(const Mat &src, RXIARG *arg) {
 	Mat tmp, bgra;
 	const Mat *m = &src;
@@ -384,6 +391,7 @@ extern "C" {
 				break;
 			}
 			bin = (REBSER *)RL_MAKE_IMAGE(tmp.cols, tmp.rows);
+			if (!bin) { *type = RXT_NONE; break; } // too large for an image!
 			mat2ser(&tmp, bin, arg);
 			// The tail in an image value is not in bytes, but in pixels!
 			SERIES_TAIL(bin) = tmp.cols * tmp.rows;
@@ -984,6 +992,7 @@ COMMAND cmd_opencv_get_property(RXIFRM *frm, void *ctx) {
 				else return RXR_NONE;
 
 				REBSER *bin = (REBSER *)RL_MAKE_IMAGE(tmp.cols, tmp.rows);
+				if (!bin) return RXR_NONE; // too large for an image!
 				mat2ser(&tmp, bin, &RXA_ARG(frm,1));
 				// The tail in an image value is not in bytes, but in pixels!
 				SERIES_TAIL(bin) = tmp.cols * tmp.rows;
@@ -1036,8 +1045,8 @@ COMMAND cmd_opencv_read(RXIFRM *frm, void *ctx) {
 	if (!frame) {
 		if (!ARG_Is_None(3)) RETURN_BAD_ARGS(ERR_INVALID_MAT);
 		frame = new Mat();
-		if (RXR_VALUE != initRXHandle(frm, 1, frame, Handle_cvMat, NULL))
-			return RXR_FALSE;
+		int rc = initRXHandle(frm, 1, frame, Handle_cvMat, NULL);
+		if (rc != RXR_VALUE) return rc;
 	}
 
 	EXCEPTION_TRY
@@ -1091,8 +1100,8 @@ COMMAND cmd_opencv_imread(RXIFRM *frm, void *ctx) {
 	EXCEPTION_TRY
 	if (ARG_Is_None(2)) {
 		Mat *result = new Mat(image);
-		if (RXR_VALUE != initRXHandle(frm, 1, result, Handle_cvMat, NULL))
-			return RXR_FALSE;
+		int rc = initRXHandle(frm, 1, result, Handle_cvMat, NULL);
+		if (rc != RXR_VALUE) return rc;
 	}
 	else {
 		// a channel count an image! cannot hold
@@ -1117,7 +1126,8 @@ COMMAND cmd_opencv_imreadmulti(RXIFRM *frm, void *ctx) {
 
 	for (int n = 0; n < num; n++) {
 		if (ARG_Is_None(2)) {
-			initRXHandleArg(&val, new Mat(images[n]), Handle_cvMat, NULL);
+			if (!initRXHandleArg(&val, new Mat(images[n]), Handle_cvMat, NULL))
+				RETURN_ERROR(ERR_HANDLE_TYPE);
 			RL_SET_VALUE(blk, n, val, RXT_HANDLE);
 		}
 		else if (mat2image(images[n], &val)) {
@@ -1178,8 +1188,8 @@ COMMAND cmd_opencv_imdecode(RXIFRM *frm, void *ctx) {
 	if (image.empty())
 		return raise_catalog_error(frm, "access", "bad-media", 0, NULL);
 	if (ARG_Is_None(2)) {
-		if (RXR_VALUE != initRXHandle(frm, 1, new Mat(image), Handle_cvMat, NULL))
-			return RXR_FALSE;
+		int rc = initRXHandle(frm, 1, new Mat(image), Handle_cvMat, NULL);
+		if (rc != RXR_VALUE) return rc;
 	}
 	else {
 		if (!mat2image(image, &RXA_ARG(frm, 1))) return RXR_NONE;
@@ -2070,7 +2080,7 @@ static void rebTrackbarCallback(int pos, void* userdata) {
 
 COMMAND cmd_opencv_createTrackbar(RXIFRM *frm, void *ctx) {
 	REBHOB* hob = RL_MAKE_HANDLE_CONTEXT(Handle_cvTrackbar);
-	if (hob == NULL) return RXR_FALSE;
+	if (hob == NULL) RETURN_ERROR(ERR_HANDLE_TYPE);
 	debug_print("new hob: %p (cvTrackbar)\n", (void*)hob);
 
 	CTX_TRACKBAR* bar = (CTX_TRACKBAR*)HOB_DATA(hob);
@@ -2199,7 +2209,7 @@ COMMAND cmd_opencv_setMouseCallback(RXIFRM *frm, void *ctx) {
 	}
 
 	REBHOB* hob = RL_MAKE_HANDLE_CONTEXT(Handle_cvMouseCallback);
-	if (hob == NULL) return RXR_FALSE;
+	if (hob == NULL) RETURN_ERROR(ERR_HANDLE_TYPE);
 
 	CTX_MOUSECALLBACK* mcb = (CTX_MOUSECALLBACK*)HOB_DATA(hob);
 	mcb->window = new String(ARG_String(1));
@@ -2442,8 +2452,8 @@ COMMAND cmd_opencv_qrcode_encode(RXIFRM *frm, void *ctx) {
 	String text = ARG_String(1);
 
 	result = new Mat();
-	if (RXR_VALUE != initRXHandle(frm, 1, result, Handle_cvMat, NULL))
-		return RXR_FALSE;
+	int rc = initRXHandle(frm, 1, result, Handle_cvMat, NULL);
+	if (rc != RXR_VALUE) return rc;
 	
     QRCodeEncoder::Params params;
     if (RXA_TYPE(frm, 3) == RXT_INTEGER) params.version = RXA_INT32(frm, 3);

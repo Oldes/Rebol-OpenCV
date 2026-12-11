@@ -230,6 +230,14 @@ m1: cv/Matrix 320x240
 --test-- "Matrix binary data accessible"   [binary? m1/binary]
 --test-- "Matrix vector accessible"        [vector? m1/vector]
 --test-- "Matrix image! accessible"        [image? m1/image]
+--test-- "a matrix too wide for an image! has no image" [
+	mw: cv/Matrix 65536x1                      ;; image! is at most 65535 wide
+	all [none? mw/image  none? cv/get-property mw cv/MAT_IMAGE]
+]
+--test-- "the widest image! still works" [
+	mw: cv/Matrix 65535x1
+	is? mw/image/size 65535x1
+]
 
 m2: cv/Matrix [100x200 CV_8UC1]
 --test-- "Matrix from block spec"          [handle? m2]
