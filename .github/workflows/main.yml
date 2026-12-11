@@ -124,91 +124,122 @@ jobs:
         path: ${{ env.REBOL_MODULES_DIR }}/*.rebx.gz
 
 ########################################################################
-####### Ignore macOS - it's slow and often not available on Github #####
+####### Build macOS only on manual request                         #####
+####### - it's slow and often not available on Github              #####
 ########################################################################
-#  macos-x64:
-#    runs-on: macos-latest
-#    steps:
-#    - name: Checkout repository
-#      uses: actions/checkout@v5
-#
-#    - name: Install Siskin Builder (arm)
-#      uses: oldes/install-siskin@v0.23.6
-#      with:
-#        arch: aarch64
-#
-#    - name: Install Siskin Builder (x64)
-#      uses: oldes/install-siskin@v0.23.6
-#      with:
-#        arch: x86_64
-#        name: siskin-x64
-#
-#    - name: Set Siskin locations
-#      shell: bash
+  macos-x64:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v5
+
+    - name: Install Siskin Builder (arm)
+      uses: oldes/install-siskin@v0.23.6
+      with:
+        arch: aarch64
+
+    - name: Install Siskin Builder (x64)
+      uses: oldes/install-siskin@v0.23.6
+      with:
+        arch: x86_64
+        name: siskin-x64
+
+    - name: Set Siskin locations
+      shell: bash
+      run: |
+        tee -a "$GITHUB_ENV" <<EOF
+        SISKIN_TEMP=$RUNNER_TEMP/siskin
+        SISKIN_INSTALL=$GITHUB_WORKSPACE/deps
+        REBOL_MODULES_DIR=$GITHUB_WORKSPACE/build
+        EOF
+
+    - name: Cache OpenCV install
+      id: opencv
+      uses: actions/cache@v5
+      with:
+        path: ${{ env.SISKIN_INSTALL }}
+        key: opencv-5.0.0-${{ runner.os }}-${{ github.job }}-${{ hashFiles('Rebol-OpenCV.nest') }}
+
+    - name: Build OpenCV static libraries
+      if: steps.opencv.outputs.cache-hit != 'true'
+      run: ./siskin Rebol-OpenCV.nest cmake-opencv-static-x64
+
+    - name: Build 64bit Rebol OpenCV static extension
+      run: ./siskin Rebol-OpenCV.nest --gzip -o ${{ env.REBOL_MODULES_DIR }}/opencv-abi1-macos-x64.rebx opencv-static-macos-x64
+
+    - name: Test extension
+      run:  ./siskin-x64 --script test.r3
+
+    - name: Build OpenCV shared libraries
+      if: steps.opencv.outputs.cache-hit != 'true'
+      run: ./siskin Rebol-OpenCV.nest cmake-opencv-shared-x64
+
+    - name: Build 64bit Rebol OpenCV shared extension
+      run: ./siskin Rebol-OpenCV.nest --gzip -o ${{ env.REBOL_MODULES_DIR }}/opencv-shared-abi1-macos-x64.rebx opencv-shared-macos-x64
+
+#    - name: Test shared extension
+#      run: DYLD_LIBRARY_PATH=${{ env.SISKIN_INSTALL }}/x64/lib ./siskin --script test.r3 --shared
+
+    - uses: actions/upload-artifact@v6
+      with:
+        name: Rebol-OpenCV-macos-intel-${{github.run_id}}
+        path: ${{ env.REBOL_MODULES_DIR }}/*.rebx.gz
+
+  macos-arm:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: macos-latest
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v5
+
+    - name: Install Siskin Builder
+      uses: oldes/install-siskin@v0.23.6
+      with:
+        arch: aarch64
+
+    - name: Set Siskin locations
+      shell: bash
+      run: |
+        tee -a "$GITHUB_ENV" <<EOF
+        SISKIN_TEMP=$RUNNER_TEMP/siskin
+        SISKIN_INSTALL=$GITHUB_WORKSPACE/deps
+        REBOL_MODULES_DIR=$GITHUB_WORKSPACE/build
+        EOF
+
+    - name: Cache OpenCV install
+      id: opencv
+      uses: actions/cache@v5
+      with:
+        path: ${{ env.SISKIN_INSTALL }}
+        key: opencv-5.0.0-${{ runner.os }}-${{ github.job }}-${{ hashFiles('Rebol-OpenCV.nest') }}
+
+    - name: Build OpenCV static libraries
+      if: steps.opencv.outputs.cache-hit != 'true'
+      run: ./siskin Rebol-OpenCV.nest cmake-opencv-static-arm64
+
+    - name: Build 64bit Rebol OpenCV static extension
+      run: ./siskin Rebol-OpenCV.nest --gzip -o ${{ env.REBOL_MODULES_DIR }}/opencv-abi1-macos-arm64.rebx opencv-static-macos-arm64
+
+    - name: Test extension
+      run:  ./siskin --script test.r3
+
+    - name: Build OpenCV shared libraries
+      if: steps.opencv.outputs.cache-hit != 'true'
+      run: ./siskin Rebol-OpenCV.nest cmake-opencv-shared-arm64
+
+    - name: Build 64bit Rebol OpenCV shared extension
+      run: ./siskin Rebol-OpenCV.nest --gzip -o ${{ env.REBOL_MODULES_DIR }}/opencv-shared-abi1-macos-arm64.rebx opencv-shared-macos-arm64
+
+#    - name: Test shared extension
+#      run: DYLD_LIBRARY_PATH=${{ env.SISKIN_INSTALL }}/arm64/lib ./siskin --script test.r3 --shared
+
+#    - name: Test shared extension
 #      run: |
-#        tee -a "$GITHUB_ENV" <<EOF
-#        SISKIN_TEMP=$RUNNER_TEMP/siskin
-#        SISKIN_INSTALL=$GITHUB_WORKSPACE/deps
-#        REBOL_MODULES_DIR=$GITHUB_WORKSPACE/build
-#        EOF
-#
-#    - name: Cache OpenCV install
-#      id: opencv
-#      uses: actions/cache@v5
-#      with:
-#        path: ${{ env.SISKIN_INSTALL }}
-#        key: opencv-5.0.0-${{ runner.os }}-${{ github.job }}-${{ hashFiles('Rebol-OpenCV.nest') }}
-#
-#    - name: Build OpenCV static libraries
-#      if: steps.opencv.outputs.cache-hit != 'true'
-#      run: ./siskin Rebol-OpenCV.nest cmake-opencv-static-x64
-#
-#    - name: Build 64bit Rebol OpenCV extension
-#      run: ./siskin Rebol-OpenCV.nest --gzip -o ${{ env.REBOL_MODULES_DIR }}/opencv-abi1-x64.rebx opencv-static-macos-x64
-#
-##    - name: Test extension
-##      run:  ./siskin-x64 --script test.r3 --static
-#
-#    - uses: actions/upload-artifact@v6
-#      with:
-#        name: Rebol-OpenCV-macos-intel-${{github.run_id}}
-#        path: ${{ env.REBOL_MODULES_DIR }}/*.rebx.gz
-#
-#  macos-arm:
-#    runs-on: macos-latest
-#    steps:
-#    - name: Checkout repository
-#      uses: actions/checkout@v5
-#
-#    - name: Install Siskin Builder
-#      uses: oldes/install-siskin@v0.23.6
-#      with:
-#        arch: aarch64
-#
-#    - name: Set Siskin locations
-#      shell: bash
-#      run: |
-#        tee -a "$GITHUB_ENV" <<EOF
-#        SISKIN_TEMP=$RUNNER_TEMP/siskin
-#        SISKIN_INSTALL=$GITHUB_WORKSPACE/deps
-#        REBOL_MODULES_DIR=$GITHUB_WORKSPACE/build
-#        EOF
-#
-#    - name: Cache OpenCV install
-#      id: opencv
-#      uses: actions/cache@v5
-#      with:
-#        path: ${{ env.SISKIN_INSTALL }}
-#        key: opencv-5.0.0-${{ runner.os }}-${{ github.job }}-${{ hashFiles('Rebol-OpenCV.nest') }}
-#
-#    - name: Build OpenCV static libraries
-#      if: steps.opencv.outputs.cache-hit != 'true'
-#      run: ./siskin Rebol-OpenCV.nest cmake-opencv-static-arm64
-#
-#    - name: Build 64bit Rebol OpenCV extension
-#      run: ./siskin Rebol-OpenCV.nest --gzip -o ${{ env.REBOL_MODULES_DIR }}/opencv-abi1-arm64.rebx opencv-static-macos-arm64
-#
-#    - uses: actions/upload-artifact@v6
-#      with:
-#        name: Rebol-OpenCV-macos-arm-${{github.run_id}}
-#        path: ${{ env.REBOL_MODULES_DIR }}/*.rebx.gz
+#        cp -P ${{ env.SISKIN_INSTALL }}/arm64/lib/*.dylib ${{ env.REBOL_MODULES_DIR }}/
+#        ./siskin --script test.r3 --shared
+
+    - uses: actions/upload-artifact@v6
+      with:
+        name: Rebol-OpenCV-macos-arm-${{github.run_id}}
+        path: ${{ env.REBOL_MODULES_DIR }}/*.rebx.gz
