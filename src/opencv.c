@@ -10,16 +10,13 @@
 // One-time setup lives in Opencv_Init(), called from the generated `_init`
 // command when the module body evaluates - not from the entry points.
 //
+// The entry points themselves (RX_Init, RX_Quit, RX_Abi, RX_Call of the
+// library build, OS_Init_Ext_Opencv of the embedded one) are generated into
+// gen-opencv.c. An older host is refused there; the minimal Rebol version is
+// checked by `Needs:` of the module header.
+//
 
 #include "opencv.h"
-
-#ifdef REB_EXT
-// Standalone builds are their own binary and must supply the storage.
-// Embedded builds use host-lib.c's definition, declared extern by reb-lib.h.
-RL_LIB *RL;
-#endif
-
-static char *init_block = OPENCV_EXT_INIT_CODE;
 
 // Symbols of the registered handle types. Declared in the generated header
 // (from the spec's `c-header:`), defined here.
@@ -74,47 +71,3 @@ int Opencv_Init(void) {
 
 	return TRUE;
 }
-
-
-#ifdef REB_EXT
-
-/***********************************************************************
-**  Standalone extension library
-***********************************************************************/
-
-RXIEXT const char *RX_Init(int opts, RL_LIB *lib) {
-	REBYTE ver[8];
-	// RL_Make_Map, RL_Map_Put and RL_Map_Get are at the end of the table,
-	// so an older host must be refused, not called past its end.
-	if (!RL_LIB_OK(opts)) return 0;
-	RL = lib;
-	RL_VERSION(ver);
-
-	if (MIN_REBOL_VERSION > VERSION(ver[1], ver[2], ver[3])) {
-		debug_print("Needs at least Rebol v%i.%i.%i!\n", MIN_REBOL_VER, MIN_REBOL_REV, MIN_REBOL_UPD);
-		return 0;
-	}
-	if (!CHECK_STRUCT_ALIGN) {
-		trace("CHECK_STRUCT_ALIGN failed!");
-		return 0;
-	}
-	return init_block;
-}
-
-RXIEXT int RX_Quit(int opts) {
-	return 0;
-}
-
-// Reports the RL_API ABI this was built against, so `load-extension`
-// can refuse an incompatible host. An absent symbol means ABI 0.
-RXIEXT int RX_Abi(void) {
-	return RL_ABI_VERSION;
-}
-
-// Resolved by name, so the spelling is fixed. The bounds-checked
-// dispatcher is generated into gen-opencv.c.
-RXIEXT int RX_Call(int cmd, RXIFRM *frm, void *ctx) {
-	return Opencv_RX_Call(cmd, frm, ctx);
-}
-
-#endif
