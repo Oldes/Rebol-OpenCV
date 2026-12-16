@@ -356,28 +356,28 @@ eggs: only [
 	;- Extension linked against the shared OpenCV libraries -----------------
 	#if Windows? [
 		"Rebol OpenCV extension: windows_x86 (shared)" [
-			name: %opencv-shared-windows-x86
+			name: %opencv-shared-windows-x86.rebx
 			:make-extension :target-x86 :opencv-shared
 		]
 		"Rebol OpenCV extension: windows_x64 (shared)" [
-			name: %opencv-shared-windows-x64
+			name: %opencv-shared-windows-x64.rebx
 			:make-extension :target-x64 :opencv-shared
 		]
 		"Rebol OpenCV extension: windows_arm64 (shared)" [
-			name: %opencv-shared-windows-arm64
+			name: %opencv-shared-windows-arm64.rebx
 			:make-extension :target-arm64 :opencv-shared
 		]
 	]
 	#if macOS? [
 		"Rebol OpenCV extension: macos_x64 (shared)" [
-			name: %opencv-shared-macos-x64
+			name: %opencv-shared-macos-x64.rebx
 			:make-extension :target-x64 :opencv-shared
 			lflag: "-Wl,-install_name,@rpath/opencv-shared-abi1-x64.rebx"
 		;	lflag: "-Wl,-rpath,$SISKIN_INSTALL/x64/lib"     ;; dev install
 			lflag: "-Wl,-rpath,@loader_path"                ;; dylibs placed next to the .rebx
 		]
 		"Rebol OpenCV extension: macos_arm64 (shared)" [
-			name: %opencv-shared-macos-arm64
+			name: %opencv-shared-macos-arm64.rebx
 			:make-extension :target-arm64 :opencv-shared
 			lflag: "-Wl,-install_name,@rpath/opencv-shared-abi1-arm64.rebx"
 		;	lflag: "-Wl,-rpath,$SISKIN_INSTALL/arm64/lib"   ;; dev install
@@ -386,11 +386,11 @@ eggs: only [
 	]
 	#if Linux? [
 		"Rebol OpenCV extension: linux_x86 (shared)" [
-			name: %opencv-shared-linux-x86
+			name: %opencv-shared-linux-x86.rebx
 			:make-extension :target-x86 :opencv-shared
 		]
 		"Rebol OpenCV extension: linux_x64 (shared)" [
-			name: %opencv-shared-linux-x64
+			name: %opencv-shared-linux-x64.rebx
 			:make-extension :target-x64 :opencv-shared
 		]
 	]
@@ -403,19 +403,19 @@ eggs: only [
 	;; libpng...) do not exist in the shared install.
 	#if Windows? [
 		"Rebol OpenCV extension: windows_x86 (static)" [
-			name: %opencv-static-windows-x86
+			name: %opencv-windows-x86.rebx
 			include: %$SISKIN_INSTALL/x86-static/include/
 			library: %$SISKIN_INSTALL/x86-static/x86/vc17/staticlib/
 			:make-extension :target-x86 :opencv-static
 		]
 		"Rebol OpenCV extension: windows_x64 (static)" [
-			name: %opencv-static-windows-x64
+			name: %opencv-windows-x64.rebx
 			include: %$SISKIN_INSTALL/x64-static/include/
 			library: %$SISKIN_INSTALL/x64-static/x64/vc17/staticlib/
 			:make-extension :target-x64 :opencv-static
 		]
 		"Rebol OpenCV extension: windows_arm64 (static)" [
-			name: %opencv-static-windows-arm64
+			name: %opencv-static-windows-arm64.rebx
 			include: %$SISKIN_INSTALL/arm64-static/include/
 			library: %$SISKIN_INSTALL/arm64-static/aarch64/vc17/staticlib/
 			:make-extension :target-arm64 :opencv-static
@@ -423,14 +423,14 @@ eggs: only [
 	]
 	#if macOS? [
 		"Rebol OpenCV extension: macos_x64 (static)" [
-			name: %opencv-static-macos-x64
+			name: %opencv-macos-x64.rebx
 			include: %$SISKIN_INSTALL/x64-static/include/opencv5/
 			library: %$SISKIN_INSTALL/x64-static/lib/
 			library: %$SISKIN_INSTALL/x64-static/lib/opencv5/3rdparty/
 			:make-extension :target-x64 :opencv-static
 		]
 		"Rebol OpenCV extension: macos_arm64 (static)" [
-			name: %opencv-static-macos-arm64
+			name: %opencv-macos-arm64.rebx
 			include: %$SISKIN_INSTALL/arm64-static/include/opencv5/
 			library: %$SISKIN_INSTALL/arm64-static/lib/
 			library: %$SISKIN_INSTALL/arm64-static/lib/opencv5/3rdparty/
@@ -440,14 +440,14 @@ eggs: only [
 	]
 	#if Linux? [
 		"Rebol OpenCV extension: linux_x86 (static)" [
-			name: %opencv-static-linux-x86
+			name: %opencv-linux-x86.rebx
 			include: %$SISKIN_INSTALL/x86-static/include/opencv5/
 			library: %$SISKIN_INSTALL/x86-static/lib/
 			library: %$SISKIN_INSTALL/x86-static/lib/opencv5/3rdparty/
 			:make-extension :target-x86 :opencv-static
 		]
 		"Rebol OpenCV extension: linux_x64 (static)" [
-			name: %opencv-static-linux-x64
+			name: %opencv-linux-x64.rebx
 			include: %$SISKIN_INSTALL/x64-static/include/opencv5/
 			library: %$SISKIN_INSTALL/x64-static/lib/
 			library: %$SISKIN_INSTALL/x64-static/lib/opencv5/3rdparty/
