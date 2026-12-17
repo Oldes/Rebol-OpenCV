@@ -1,18 +1,21 @@
 ////////////////////////////////////////////////////////////////////////
 // File: rebol-extension.h
 // Home: https://github.com/Oldes/Rebol3/
-// Date: 26-Sep-2023/11:01:51
+// Date: 12-Dec-2026/15:36:37
 // Note: This file is amalgamated from these sources:
 //
 //       reb-c.h
-//       reb-ext.h
 //       reb-args.h
+//       reb-ext.h
+//       reb-ext-handler.h
+//       reb-codec.h
 //       reb-device.h
 //       reb-file.h
 //       reb-filereq.h
 //       reb-event.h
 //       reb-evtypes.h
 //       reb-lib.h
+//       reb-ext-common.h
 //
 ////////////////////////////////////////////////////////////////////////
 
@@ -22,7 +25,7 @@
 **  REBOL [R3] Language Interpreter and Run-time Environment
 **
 **  Copyright 2012 REBOL Technologies
-**  Copyright 2012-2023 Rebol Open Source Developers
+**  Copyright 2012-2024 Rebol Open Source Developers
 **  REBOL is a trademark of REBOL Technologies
 **
 **  Licensed under the Apache License, Version 2.0 (the "License");
@@ -73,9 +76,9 @@
 #define HAS_BOOL // don't redefine BOOL in objective-c code
 #endif
 
-#if defined (__STDC_VERSION__) && __STDC_VERSION__ >= 199901L
+#if (defined(__STDC_VERSION__) && __STDC_VERSION__ >= 199901L) \
+ || (defined(_MSC_VER) && _MSC_VER >= 1600)
 /* C-code types: use C99 */
-
 #include <stdint.h>
 
 typedef int8_t			i8;
@@ -140,9 +143,9 @@ typedef unsigned long long u64;
 #define I64_C(c) c ## LL
 #define U64_C(c) c ## ULL
 #endif
-#ifdef __LLP64__
-typedef long long		REBIPT;		// integral counterpart of void*
-typedef unsigned long long	REBUPT;		// unsigned counterpart of void*
+#if defined(__LLP64__) || defined(_WIN64)
+typedef long long		    REBIPT; // integral counterpart of void*
+typedef unsigned long long	REBUPT; // unsigned counterpart of void*
 #else
 typedef long			REBIPT;		// integral counterpart of void*
 typedef unsigned long	REBUPT;		// unsigned counterpart of void*
@@ -155,6 +158,10 @@ typedef unsigned long	REBUPT;		// unsigned counterpart of void*
 
 #endif
 /* C-code types */
+
+// REBUPT/REBIPT carry pointers through the extension API (RL_Series...)
+typedef char REBUPT_holds_a_pointer[(sizeof(REBUPT) == sizeof(void*)) ? 1 : -1];
+typedef char REBIPT_holds_a_pointer[(sizeof(REBIPT) == sizeof(void*)) ? 1 : -1];
 
 #define MAX_U32 U32_C(0xffffffff)
 #define MAX_U64 U64_C(0xffffffffffffffff)
@@ -179,6 +186,29 @@ typedef struct sInt64 {
 } I64;
 #pragma pack()
 
+
+/* ---------------------------------------------------------------------
+	The following 4 definitions are compiler-specific.
+	The C standard does not guarantee that wchar_t has at least
+	16 bits, so wchar_t is no less portable than unsigned short!
+	All should be unsigned values to avoid sign extension during
+	bit mask & shift operations.
+------------------------------------------------------------------------ */
+
+typedef unsigned long	UTF32;	/* at least 32 bits */
+typedef unsigned short	UTF16;	/* at least 16 bits */
+typedef unsigned char	UTF8;	/* typically 8 bits */
+typedef unsigned char	Boolean; /* 0 or 1 */
+
+/* Some fundamental constants */
+#define UNI_ERROR (UTF32)0xFFFFFFFF
+#define UNI_REPLACEMENT_CHAR (UTF32)0x0000FFFD
+#define UNI_MAX_BMP (UTF32)0x0000FFFF
+#define UNI_MAX_UTF16 (UTF32)0x0010FFFF
+#define UNI_MAX_UTF32 (UTF32)0x7FFFFFFF
+#define UNI_MAX_LEGAL_UTF32 (UTF32)0x0010FFFF
+
+
 /***********************************************************************
 **
 **  REBOL Code Types
@@ -188,6 +218,7 @@ typedef struct sInt64 {
 typedef i32				REBINT;     // 32 bit (64 bit defined below)
 typedef u32				REBCNT;     // 32 bit (counting number)
 typedef u32             REBLEN;     // 32 bit series length/index - used instead of size_t
+typedef u32             REBU32;		// 32 bit Unicode
 typedef i64				REBI64;     // 64 bit integer
 typedef u64				REBU64;     // 64 bit unsigned integer
 typedef i8				REBOOL;     // 8  bit flag (for struct usage)
@@ -197,6 +228,8 @@ typedef double			REBDEC;     // 64 bit decimal
 
 typedef unsigned char	REBYTE;     // unsigned byte data
 typedef u16				REBUNI;     // unicode char
+typedef u16				REBU16;     // 16bit UCS2 codepoint
+typedef u32 REBUTF;
 
 // REBCHR - only to refer to OS char strings (not internal strings)
 #ifdef OS_WIDE_CHAR
@@ -205,10 +238,13 @@ typedef REBUNI          REBCHR;
 typedef REBYTE          REBCHR;
 #endif
 
-#define MAX_UNI ((1 << (8*sizeof(REBUNI))) - 1)
+#define AS_REBLEN(v)  (REBLEN)(v)  // used to silence conversion from size_t warnings
+#define AS_INT(v)        (int)(v)  // used to silence conversion from size_t warnings
 
 #define MIN_D64 ((double)-9.2233720368547758e18)
 #define MAX_D64 ((double) 9.2233720368547758e18)
+#define MAX_REBLEN 0xFFFFFFFF
+#define MAX_UNI 0x10FFFF
 
 // Useful char constants:
 enum {
@@ -233,11 +269,9 @@ enum {
 #define MAX_INT_LEN     25
 #define MAX_HEX_LEN     16
 
-#ifdef ITOA64           // Integer to ascii conversion
-#define INT_TO_STR(n,s) _i64toa(n, s_cast(s), 10)
-#else
+// Integer to ascii conversion. Form_Int_Len is used on every platform -
+// it is faster than _i64toa, and the result does not depend on the C library.
 #define INT_TO_STR(n,s) Form_Int_Len(s, n, MAX_INT_LEN)
-#endif
 
 #ifdef ATOI64           // Ascii to integer conversion
 #define CHR_TO_INT(s)   _atoi64(cs_cast(s))
@@ -268,14 +302,68 @@ typedef void(*CFUNC)(void *);
 **
 ***********************************************************************/
 
+#if defined(_DEBUG) && !defined(DEBUG)
+#define DEBUG
+#endif
+
+#ifdef __has_builtin
+#  define HAS_BUILTIN(x) __has_builtin(x)
+#else
+#  define HAS_BUILTIN(x) 0
+#endif
+
+#if defined(_MSC_VER)
+# define FORCE_INLINE    __forceinline
+# include <stdlib.h>
+# define ROTL32(x,y) _rotl(x,y)
+# define ROTL64(x,y) _rotl64(x,y)
+# define BIG_CONSTANT(x) (x)
+// Other compilers..
+#else   // defined(_MSC_VER)
+# define FORCE_INLINE inline __attribute__((always_inline))
+# if HAS_BUILTIN(__builtin_rotateleft32) && HAS_BUILTIN(__builtin_rotateleft64)
+#  define ROTL32(x,y) __builtin_rotateleft32(x,y)
+#  define ROTL64(x,y) __builtin_rotateleft64(x,y)
+# else
+    FORCE_INLINE uint32_t rotl32(uint32_t x, int8_t r)
+    {
+        return (x << r) | (x >> (32 - r));
+    }
+    FORCE_INLINE uint64_t rotl64(uint64_t x, int8_t r)
+    {
+        return (x << r) | (x >> (64 - r));
+    }
+#  define ROTL32(x,y) rotl32(x,y)
+#  define ROTL64(x,y) rotl64(x,y)
+# endif
+# define BIG_CONSTANT(x) (x##LLU)
+#endif // !defined(_MSC_VER)
+
+
+#if defined(_MSC_VER)
+#define RESTRICT __restrict
+#elif defined(__clang__) || defined(__GNUC__)
+#define RESTRICT __restrict__
+#elif defined(__IAR_SYSTEMS_ICC__)
+#define RESTRICT __restrict
+#else
+#define RESTRICT
+#endif
+
 #define UNUSED(x) (void)x;
 
-#define FLAGIT(f)           (1<<(f))
-#define GET_FLAG(v,f)       (((v) & (1<<(f))) != 0)
-#define GET_FLAGS(v,f,g)    (((v) & ((1<<(f)) | (1<<(g)))) != 0)
-#define SET_FLAG(v,f)       ((v) |= (1<<(f)))
-#define CLR_FLAG(v,f)       ((v) &= ~(1<<(f)))
-#define CLR_FLAGS(v,f,g)    ((v) &= ~((1<<(f)) | (1<<(g))))
+// Check a condition e at compile time. If the condition is false, it will
+// result in a compilation error because it attempts to create an array 
+// with a negative size, which is not allowed in C.
+#define STATIC_ASSERT(e) do {(void)sizeof(char[1 - 2*!(e)]);} while(0)
+
+#define FLAGIT(f)           (1u<<(f))
+#define GET_FLAG(v,f)       (((v) & FLAGIT(f)) != 0)
+#define GET_FLAGS(v,f,g)    (((v) & (FLAGIT(f) | FLAGIT(g))) != 0)
+#define SET_FLAG(v,f)       ((v) |= FLAGIT(f))
+#define CLR_FLAG(v,f)       ((v) &= ~FLAGIT(f))
+#define CLR_FLAGS(v,f,g)    ((v) &= ~(FLAGIT(f) | FLAGIT(g)))
+#define ASSIGN_FLAG(f, b, set) ((set) ? SET_FLAG(f, b) : CLR_FLAG(f, b))
 
 #ifndef MIN
 #ifdef min
@@ -289,6 +377,7 @@ typedef void(*CFUNC)(void *);
 
 // Memory related functions:
 #define MAKE_MEM(n)     malloc(n)
+#define MAKE_CLEAR_MEM(n)     calloc(n, 1)
 #define MAKE_NEW(s)     MAKE_MEM(sizeof(s))
 #define FREE_MEM(m)     free(m)
 #define CLEAR(m, s)     memset((void*)(m), 0, s);
@@ -350,7 +439,7 @@ typedef void(*CFUNC)(void *);
 
 #ifdef ENDIAN_BIG
 
-#define TO_RGBA_COLOR(r,g,b,a) (REBCNT)((r)<<24 | (g)<<16 | (b)<<8 |  (a))
+#define TO_RGBA_COLOR(r,g,b,a) ((REBCNT)(r)<<24 | (REBCNT)(g)<<16 | (REBCNT)(b)<<8 | (REBCNT)(a))
 
 //ARGB pixelformat used on big endian systems
 #define C_A 0
@@ -358,11 +447,11 @@ typedef void(*CFUNC)(void *);
 #define C_G 2
 #define C_B 3
 
-#define TO_PIXEL_COLOR(r,g,b,a) (REBCNT)((a)<<24 | (r)<<16 | (g)<<8 |  (b))
+#define TO_PIXEL_COLOR(r,g,b,a) ((REBCNT)(a)<<24 | (REBCNT)(r)<<16 | (REBCNT)(g)<<8 | (REBCNT)(b))
 
 #else
 
-#define TO_RGBA_COLOR(r,g,b,a) (REBCNT)((a)<<24 | (b)<<16 | (g)<<8 |  (r))
+#define TO_RGBA_COLOR(r,g,b,a) ((REBCNT)(a)<<24 | (REBCNT)(b)<<16 | (REBCNT)(g)<<8 | (REBCNT)(r))
 
 //we use RGBA pixelformat on Android
 #ifdef TO_ANDROID_ARM
@@ -370,14 +459,14 @@ typedef void(*CFUNC)(void *);
 #define C_G 1
 #define C_B 2
 #define C_A 3
-#define TO_PIXEL_COLOR(r,g,b,a) (REBCNT)((a)<<24 | (b)<<16 | (g)<<8 |  (r))
+#define TO_PIXEL_COLOR(r,g,b,a) ((REBCNT)(a)<<24 | (REBCNT)(b)<<16 | (REBCNT)(g)<<8 | (REBCNT)(r))
 #else
 //BGRA pixelformat is used on Windows
 #define C_B 0
 #define C_G 1
 #define C_R 2
 #define C_A 3
-#define TO_PIXEL_COLOR(r,g,b,a) (REBCNT)((a)<<24 | (r)<<16 | (g)<<8 |  (b))
+#define TO_PIXEL_COLOR(r,g,b,a) ((REBCNT)(a)<<24 | (REBCNT)(r)<<16 | (REBCNT)(g)<<8 | (REBCNT)(b))
 #endif
 
 #endif
@@ -432,14 +521,40 @@ typedef void(*CFUNC)(void *);
     (p)[7] = (u8)((v) >> 56) & 0xff;  \
   } while (0)
 
+#ifndef __has_builtin
+#define __has_builtin(x) 0
+#endif
+#if !defined(GCC_VERSION_AT_LEAST)
+# ifdef __GNUC__
+#  define GCC_VERSION_AT_LEAST(m, n) \
+                (__GNUC__ > (m) || (__GNUC__ == (m) && __GNUC_MINOR__ >= (n)))
+# else
+#  define GCC_VERSION_AT_LEAST(m, n) 0
+# endif
+#endif
 
 //! Function attribute used by functions that never return (that terminate the process).
-#if defined(__GNUC__)
-#define REB_NORETURN __attribute__((__noreturn__))
-#elif defined(_MSC_VER)
-#define REB_NORETURN __declspec(noreturn)
-#else
-#define REB_NORETURN
+#if !defined(REB_NORETURN)
+# if defined(__clang__) || GCC_VERSION_AT_LEAST(2, 5)
+#  define REB_NORETURN __attribute__ ((noreturn))
+# elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+#  define REB_NORETURN _Noreturn
+# elif defined(__TINYC__)
+#  define REB_NORETURN  /* _Noreturn unreliable [1] */
+# elif defined(_MSC_VER)
+#  define REB_NORETURN __declspec(noreturn)
+# else
+#  define REB_NORETURN
+# endif
+#endif
+#if !defined(DEAD_END)
+# if __has_builtin(__builtin_unreachable) || GCC_VERSION_AT_LEAST(4, 5)
+#  define DEAD_END __builtin_unreachable()
+# elif defined(_MSC_VER)
+#  define DEAD_END __assume(0)
+# else
+#  define DEAD_END abort()
+# endif
 #endif
 
 /* These macros are easier-to-spot variants of the parentheses cast.
@@ -527,13 +642,117 @@ typedef void(*CFUNC)(void *);
 #endif // REB_C_H
 
 
+// File: reb-args.h
+/***********************************************************************
+**
+**  REBOL [R3] Language Interpreter and Run-time Environment
+**
+**  Copyright 2012 REBOL Technologies
+**  Copyright 2012-2026 Rebol Open Source Contributors
+**  REBOL is a trademark of REBOL Technologies
+**
+**  Licensed under the Apache License, Version 2.0 (the "License");
+**  you may not use this file except in compliance with the License.
+**  You may obtain a copy of the License at
+**
+**  http://www.apache.org/licenses/LICENSE-2.0
+**
+**  Unless required by applicable law or agreed to in writing, software
+**  distributed under the License is distributed on an "AS IS" BASIS,
+**  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+**  See the License for the specific language governing permissions and
+**  limitations under the License.
+**
+************************************************************************
+**
+**  Summary: Program startup arguments
+**  Module:  reb-args.h
+**  Author:  Carl Sassenrath
+**  Notes:
+**     Arg struct is used by R3 lib, so must not be modified.
+**
+***********************************************************************/
+
+// REBOL startup option structure:
+typedef struct rebol_args {
+	REBCNT options;
+	REBYTE *script;
+	REBYTE *do_arg;
+	REBYTE *version;
+	REBYTE *debug;
+	REBYTE *import;
+	REBYTE *secure;
+	REBYTE *boot;
+	REBYTE *exe_path;
+	REBYTE *current_dir;
+	REBYTE *args;         // value for the --args option
+	REBCNT  argc;         // unprocessed argument count
+	REBCHR **argv;        // unprocessed arguments
+} REBARGS;
+
+// REBOL arg option flags:
+// Must stay matched to system/catalog/boot-flags.
+enum arg_opts {
+	ROF_EXT,
+
+	ROF_SCRIPT,
+	ROF_ARGS,
+	ROF_DO,
+	ROF_IMPORT,
+	ROF_VERSION,
+	ROF_DEBUG,
+	ROF_SECURE,
+
+	ROF_HELP,
+	ROF_VERS,
+	ROF_QUIET,
+	ROF_VERBOSE,
+	ROF_SECURE_MIN,
+	ROF_SECURE_MAX,
+	ROF_TRACE,
+	ROF_HALT,
+	ROF_CGI,
+	ROF_BOOT,
+	ROF_NO_WINDOW,
+	ROF_NO_COLOR,
+	ROF_LEGACY_REPL,
+
+	ROF_IGNORE, // not an option
+};
+
+#define RO_EXT         (1<<ROF_EXT)
+#define RO_HELP        (1<<ROF_HELP)
+#define RO_IMPORT      (1<<ROF_IMPORT)
+#define RO_CGI         (1<<ROF_CGI)
+#define RO_ARGS        (1<<ROF_ARGS)
+#define RO_DO          (1<<ROF_DO)
+#define RO_DEBUG       (1<<ROF_DEBUG)
+#define RO_SECURE_MIN  (1<<ROF_SECURE_MIN)
+#define RO_SECURE_MAX  (1<<ROF_SECURE_MAX)
+#define RO_QUIET       (1<<ROF_QUIET)
+#define RO_SCRIPT      (1<<ROF_SCRIPT)
+#define RO_SECURE      (1<<ROF_SECURE)
+#define RO_TRACE       (1<<ROF_TRACE)
+#define RO_VERSION     (1<<ROF_VERSION)
+#define RO_VERS        (1<<ROF_VERS)
+#define RO_VERBOSE     (1<<ROF_VERBOSE)
+#define RO_HALT        (1<<ROF_HALT)
+#define RO_BOOT        (1<<ROF_BOOT)
+#define RO_NO_WINDOW   (1<<ROF_NO_WINDOW)
+#define RO_NO_COLOR    (1<<ROF_NO_COLOR)
+#define RO_LEGACY_REPL (1<<ROF_LEGACY_REPL)
+
+#define RO_IGNORE      (1<<ROF_IGNORE)
+
+
+
 // File: reb-ext.h
 /***********************************************************************
 **
 **  REBOL [R3] Language Interpreter and Run-time Environment
 **
 **  Copyright 2012 REBOL Technologies
-**  Copyright 2012-2023 Rebol Open Source Developers
+**  Copyright 2012-2026 Rebol Open Source Contributors
 **  REBOL is a trademark of REBOL Technologies
 **
 **  Licensed under the Apache License, Version 2.0 (the "License");
@@ -552,7 +771,7 @@ typedef void(*CFUNC)(void *);
 **
 **  Summary: Extensions Include File
 **  Module:  reb-ext.h
-**  Author:  Carl Sassenrath
+**  Author:  Carl Sassenrath, Oldes
 **  Notes:
 **
 ***********************************************************************/
@@ -563,6 +782,7 @@ typedef void(*CFUNC)(void *);
 **  REBOL [R3] Language Interpreter and Run-time Environment
 **
 **  Copyright 2012 REBOL Technologies
+**  Copyright 2012-2026 Rebol Open Source Contributors
 **  REBOL is a trademark of REBOL Technologies
 **
 **  Licensed under the Apache License, Version 2.0 (the "License");
@@ -597,6 +817,43 @@ typedef void(*CFUNC)(void *);
 #define OS_EPERM  -3
 #define OS_ESRCH  -4
 
+
+// Reads an unsigned number from bytes (works for any alignment and any host endianness)
+#define READ_LE_2(cp)  ((u16)((cp)[0] | ((cp)[1] << 8)))
+#define READ_LE_3(cp)  ((u32)(cp)[0] | ((u32)(cp)[1] << 8) | ((u32)(cp)[2] << 16))
+#define READ_LE_4(cp)  ((u32)(cp)[0] | ((u32)(cp)[1] << 8) | ((u32)(cp)[2] << 16) | ((u32)(cp)[3] << 24))
+#define READ_LE_8(cp)  ((u64)READ_LE_4(cp) | ((u64)READ_LE_4((cp) + 4) << 32))
+#define READ_BE_2(cp)  ((u16)((cp)[1] | ((cp)[0] << 8)))
+#define READ_BE_3(cp)  ((u32)(cp)[2] | ((u32)(cp)[1] << 8) | ((u32)(cp)[0] << 16))
+#define READ_BE_4(cp)  ((u32)(cp)[3] | ((u32)(cp)[2] << 8) | ((u32)(cp)[1] << 16) | ((u32)(cp)[0] << 24))
+#define READ_BE_8(cp)  ((u64)READ_BE_4((cp) + 4) | ((u64)READ_BE_4(cp) << 32))
+
+
+#ifdef ENDIAN_LITTLE
+#define OS_LITTLE_ENDIAN TRUE 
+#define WRITE_BE_2(cp, bp)  cp[0] = bp[1]; cp[1] = bp[0];
+#define WRITE_BE_3(cp, bp)  cp[0] = bp[2]; cp[1] = bp[1]; cp[2] = bp[0];
+#define WRITE_BE_4(cp, bp)  cp[0] = bp[3]; cp[1] = bp[2]; cp[2] = bp[1]; cp[3] = bp[0];
+#define WRITE_BE_8(cp, bp)  cp[0] = bp[7]; cp[1] = bp[6]; cp[2] = bp[5]; cp[3] = bp[4]; \
+							cp[4] = bp[3]; cp[5] = bp[2]; cp[6] = bp[1]; cp[7] = bp[0];
+#define WRITE_LE_2(cp, bp)  memcpy(cp, bp, 2);
+#define WRITE_LE_3(cp, bp)  memcpy(cp, bp, 3);
+#define WRITE_LE_4(cp, bp)  memcpy(cp, bp, 4);
+#define WRITE_LE_8(cp, bp)  memcpy(cp, bp, 8);
+#else
+#define OS_LITTLE_ENDIAN FALSE 
+#define WRITE_BE_2(cp, bp)  memcpy(cp, bp, 2);
+#define WRITE_BE_3(cp, bp)  memcpy(cp, bp, 3);
+#define WRITE_BE_4(cp, bp)  memcpy(cp, bp, 4);
+#define WRITE_BE_8(cp, bp)  memcpy(cp, bp, 8);
+#define WRITE_LE_2(cp, bp)  cp[0] = bp[1]; cp[1] = bp[0];
+#define WRITE_LE_3(cp, bp)  cp[0] = bp[2]; cp[1] = bp[1]; cp[2] = bp[0];
+#define WRITE_LE_4(cp, bp)  cp[0] = bp[3]; cp[1] = bp[2]; cp[2] = bp[1]; cp[3] = bp[0];
+#define WRITE_LE_8(cp, bp)  cp[0] = bp[7]; cp[1] = bp[6]; cp[2] = bp[5]; cp[3] = bp[4]; \
+							cp[4] = bp[3]; cp[5] = bp[2]; cp[6] = bp[1]; cp[7] = bp[0];
+#endif
+
+
 #pragma pack(4)
 
 // Standard date and time:
@@ -610,7 +867,14 @@ typedef struct rebol_dat {
 } REBOL_DAT;  // not same as REBDAT
 
 typedef int	cmp_t(const void *, const void *);
-void reb_qsort(void *a, size_t n, size_t es, cmp_t *cmp);
+void unstable_sort(void* a, size_t n, size_t es, cmp_t* cmp);
+void   stable_sort(void* a, size_t n, size_t es, cmp_t* cmp);
+#define SORT_FLAG_REVERSE 1
+#define SORT_FLAG_WIDE    2
+#define SORT_FLAG_CASE    3
+#define SORT_FLAG_ALL     4
+#define SORT_FLAG_BINARY  5 // used with the custom sort function
+
 
 // Encoding_opts was originally in sys-core.h, but I moved it here so it can
 // be used also while makking external extensions. (oldes)
@@ -635,6 +899,11 @@ enum encoding_opts {
 
 #pragma pack()
 
+#define UTF8_ACCEPT 0
+#define UTF8_REJECT 12
+#define IS_SURROGATE(c) (c >= 0xD800 && c <= 0xDFFF)
+#define IS_INVALID_CHAR(c) (c == UNKNOWN || c > MAX_UNI || IS_SURROGATE(c))
+
 #endif
 
 //#include "ext-types.h"
@@ -642,7 +911,7 @@ enum encoding_opts {
 **
 **  REBOL [R3] Language Interpreter and Run-time Environment
 **  Copyright 2012 REBOL Technologies
-**  Copyright 2012-2021 Rebol Open Source Contributors
+**  Copyright 2012-2025 Rebol Open Source Contributors
 **  REBOL is a trademark of REBOL Technologies
 **  Licensed under the Apache License, Version 2.0
 **  This is a code-generated file.
@@ -650,8 +919,8 @@ enum encoding_opts {
 ************************************************************************
 **
 **  Title: Extension Types (Isolators)
-**  Build: 3.14.1
-**  Date:  26-Sep-2023
+**  Build: 3.22.22
+**  Date:  12-Dec-2026
 **  File:  ext-types.h
 **
 **  AUTO-GENERATED FILE - Do not modify. (From: make-boot.reb)
@@ -669,37 +938,45 @@ enum REBOL_Ext_Types
 	RXT_INTEGER,                  // 5
 	RXT_DECIMAL,                  // 6
 	RXT_PERCENT,                  // 7
-	RXT_CHAR = 10,                // 8
-	RXT_PAIR,                     // 9
-	RXT_TUPLE,                    // 10
-	RXT_TIME,                     // 11
-	RXT_DATE,                     // 12
-	RXT_WORD = 16,                // 13
-	RXT_SET_WORD,                 // 14
-	RXT_GET_WORD,                 // 15
-	RXT_LIT_WORD,                 // 16
-	RXT_REFINEMENT,               // 17
-	RXT_ISSUE,                    // 18
-	RXT_STRING = 24,              // 19
-	RXT_FILE,                     // 20
-	RXT_EMAIL,                    // 21
-	RXT_REF,                      // 22
-	RXT_URL,                      // 23
-	RXT_TAG,                      // 24
-	RXT_BLOCK = 32,               // 25
-	RXT_PAREN,                    // 26
-	RXT_PATH,                     // 27
-	RXT_SET_PATH,                 // 28
-	RXT_GET_PATH,                 // 29
-	RXT_LIT_PATH,                 // 30
-	RXT_BINARY = 40,              // 31
-	RXT_BITSET,                   // 32
-	RXT_VECTOR,                   // 33
-	RXT_IMAGE,                    // 34
-	RXT_GOB = 47,                 // 35
-	RXT_OBJECT = 48,              // 36
-	RXT_MODULE,                   // 37
-	RXT_STRUCT = 54,              // 38
+	RXT_MONEY = 8,                // 8
+	RXT_CHAR = 10,                // 9
+	RXT_PAIR,                     // 10
+	RXT_TUPLE,                    // 11
+	RXT_TIME,                     // 12
+	RXT_DATE,                     // 13
+	RXT_WORD = 16,                // 14
+	RXT_SET_WORD,                 // 15
+	RXT_GET_WORD,                 // 16
+	RXT_LIT_WORD,                 // 17
+	RXT_REFINEMENT,               // 18
+	RXT_ISSUE,                    // 19
+	RXT_DATATYPE = 22,            // 20
+	RXT_TYPESET,                  // 21
+	RXT_STRING = 24,              // 22
+	RXT_FILE,                     // 23
+	RXT_EMAIL,                    // 24
+	RXT_REF,                      // 25
+	RXT_URL,                      // 26
+	RXT_TAG,                      // 27
+	RXT_BLOCK = 32,               // 28
+	RXT_PAREN,                    // 29
+	RXT_PATH,                     // 30
+	RXT_SET_PATH,                 // 31
+	RXT_GET_PATH,                 // 32
+	RXT_LIT_PATH,                 // 33
+	RXT_HASH = 38,                // 34
+	RXT_MAP,                      // 35
+	RXT_BINARY = 40,              // 36
+	RXT_BITSET,                   // 37
+	RXT_VECTOR,                   // 38
+	RXT_IMAGE,                    // 39
+	RXT_OBJECT = 48,              // 40
+	RXT_MODULE,                   // 41
+	RXT_PORT,                     // 42
+	RXT_ERROR,                    // 43
+	RXT_STRUCT = 54,              // 44
+	RXT_EVENT,                    // 45
+	RXT_UNSUPPORTED = 63,         // 46
     RXT_MAX
 };
 
@@ -709,7 +986,7 @@ enum REBOL_Ext_Types
 **  REBOL [R3] Language Interpreter and Run-time Environment
 **
 **  Copyright 2012 REBOL Technologies
-**  Copyright 2012-2023 Rebol Open Source Contributors
+**  Copyright 2012-2026 Rebol Open Source Contributors
 **  REBOL is a trademark of REBOL Technologies
 **
 **  Licensed under the Apache License, Version 2.0 (the "License");
@@ -752,9 +1029,9 @@ typedef struct Reb_Header {
 	unsigned type:8;	// datatype
 	unsigned opts:8;	// special options
 	unsigned exts:8;	// extensions to datatype
-	unsigned resv:8;	// reserved for future
+	unsigned resv:8;	// function!/closure! attribute flags (FUNC_*), else reserved
 #else
-	unsigned resv:8;	// reserved for future
+	unsigned resv:8;	// function!/closure! attribute flags (FUNC_*), else reserved
 	unsigned exts:8;	// extensions to datatype
 	unsigned opts:8;	// special options
 	unsigned type:8;	// datatype
@@ -785,6 +1062,7 @@ enum {
 	OPTS_UNWORD,	// Not a normal word
 	OPTS_TEMP,		// Temporary flag - variety of uses
 	OPTS_HIDE,		// Hide the word
+	OPTS_PERM,		// Word lock is permanent (protect/lock)
 };
 
 #define VAL_OPTS(v)			((v)->flags.flags.opts)
@@ -798,6 +1076,7 @@ enum {
 
 #define VAL_PROTECTED(v)	VAL_GET_OPT((v), OPTS_LOCK)
 #define VAL_HIDDEN(v)	    VAL_GET_OPT((v), OPTS_HIDE)
+#define VAL_PERMANENT(v)	VAL_GET_OPT((v), OPTS_PERM)
 
 // Used for datatype-dependent data (e.g. op! stores action!)
 #define VAL_GET_EXT(v)		((v)->flags.flags.exts)
@@ -805,6 +1084,9 @@ enum {
 
 #define	IS_SET(v)			(VAL_TYPE(v) > REB_UNSET)
 #define IS_SCALAR(v)		(VAL_TYPE(v) <= REB_DATE)
+// Values which are modified in place by setting a path (like: date/year: 2000),
+// so the variable holding them is modified too:
+#define IS_PATH_SET_INPLACE(v) (IS_DATE(v) || IS_TIME(v) || IS_PAIR(v) || IS_TUPLE(v) || IS_LOGIC(v) || IS_EVENT(v))
 
 // When key is removed from map, it has OPTS_HIDE flag
 #define VAL_MAP_REMOVED(val) (VAL_GET_OPT(val, OPTS_HIDE)) 
@@ -850,9 +1132,9 @@ typedef struct Reb_Type {
 #define	SET_INTEGER(v,n) VAL_SET(v, REB_INTEGER), ((v)->data.integer) = (n)
 #define	SET_INT32(v,n)  ((v)->data.integer) = (REBINT)(n)
 
-#define MAX_CHAR		0xffff
+#define MAX_CHAR		0x0010FFFF
 #define VAL_CHAR(v)		((v)->data.uchar)
-#define	SET_CHAR(v,n)	VAL_SET(v, REB_CHAR), VAL_CHAR(v) = (REBUNI)(n)
+#define	SET_CHAR(v,n)	VAL_SET(v, REB_CHAR), VAL_CHAR(v) = (REBINT)(n)
 
 #define IS_NUMBER(v)	(VAL_TYPE(v) == REB_INTEGER || VAL_TYPE(v) == REB_DECIMAL)
 #define	AS_INT32(v)     (IS_INTEGER(v) ? VAL_INT32(v) : (REBINT)VAL_DECIMAL(v))
@@ -958,7 +1240,7 @@ typedef struct Reb_Time {
 #define VAL_TIME(v)	((v)->data.time.time)
 #define TIME_SEC(n)	((REBI64)(n) * 1000000000L)
 
-#define MAX_SECONDS	(((i64)1<<31)-1)
+#define MAX_SECONDS	((REBI64)9223372036L) //((i64)((2 ** 63) / (10 ** 9)))
 #define MAX_HOUR	(MAX_SECONDS / 3600)
 #define MAX_TIME	((REBI64)MAX_HOUR * HR_SEC)
 
@@ -977,6 +1259,7 @@ typedef struct Reb_Time {
 #define DEC_TO_SECS(n) (i64)(((n) + 5.0e-10) * SEC_SEC)
 
 #define SECS_IN_DAY 86400
+#define MICROSECONDS_IN_DAY 86400000000
 #define TIME_IN_DAY (SEC_TIME((i64)SECS_IN_DAY))
 
 #define NO_TIME		MIN_I64
@@ -1081,6 +1364,7 @@ typedef struct rebol_xy_int {
 // Forward references:
 #ifndef VALUE_H
 typedef struct Reb_Series   REBSER;
+typedef struct Reb_Handle_Context REBHOB;
 #endif
 #ifndef DEVICE_H
 typedef struct rebol_device REBDEV;
@@ -1091,13 +1375,15 @@ typedef struct rebol_devreq REBREQ;
 typedef struct rebol_event {
 	u8  type;		// event id (mouse-move, mouse-button, etc)
 	u8  flags;		// special flags
-	u8  win;		// window id
+	u8  win;		// reserved (was the View window table index; the
+					// handle now carries that identity)
 	u8  model;		// port, object, gui, callback
 	u32 data;		// an x/y position or keycode (raw/decoded)
 	union {
-		REBREQ *req;	// request (for device events)
-		REBSER *port;   // port
-		void *ser;		// object
+		REBREQ *req;  // request (for device events)
+		REBSER *port; // port
+		REBHOB *hob;  // handle context (widget, window, ...)
+		void   *ser;  // object
 	};
 } REBEVT;
 #pragma pack()
@@ -1110,8 +1396,9 @@ enum {
 	EVF_DOUBLE,		// double click detected
 	EVF_CONTROL,
 	EVF_SHIFT,
-	EVF_HAS_DATA,   // drop_file event series contains data instead of gob
+	EVF_HAS_SYM,    // `data` is a canon symbol id; `code` reads as a word
 	EVF_HAS_CODE,   // XY value is interpreted as integer instead of pair
+	EVF_ALT,
 };
 
 
@@ -1121,7 +1408,7 @@ enum {
 	EVM_DEVICE,		// I/O request holds the port pointer
 	EVM_PORT,		// event holds port pointer
 	EVM_OBJECT,		// event holds object frame pointer
-	EVM_GUI,		// GUI event uses system/ports/event
+	EVM_HANDLE,		// event holds a context handle (REBHOB)
 	EVM_CALLBACK,	// Callback event uses system/ports/callback port
 	EVM_MIDI,		// event holds midi port pointer
 	EVM_CONSOLE,    // native console events
@@ -1142,6 +1429,7 @@ enum {
 #define	VAL_EVENT_TIME(v)	((v)->data.event.time)
 #define	VAL_EVENT_REQ(v)	((v)->data.event.req)
 #define	VAL_EVENT_SER(v)	((v)->data.event.ser)
+#define	VAL_EVENT_HOB(v)	((v)->data.event.hob)
 
 #define IS_EVENT_MODEL(v,f)	(VAL_EVENT_MODEL(v) == (f))
 
@@ -1169,46 +1457,6 @@ enum {
 
 /***********************************************************************
 **
-**	VECTOR
-**
-***********************************************************************/
-
-#define	SET_VECTOR(v,s) VAL_SERIES(v)=(s), VAL_INDEX(v)=0, VAL_SET(v, REB_VECTOR)
-
-// Encoding Format:
-//		stored in series->size for now
-//		[d d d d   d d d d   0 0 0 0   t s b b]
-
-// Encoding identifiers:
-enum {
-	VTSI08 = 0,
-	VTSI16,
-	VTSI32,
-	VTSI64,
-
-	VTUI08,
-	VTUI16,
-	VTUI32,
-	VTUI64,
-
-	VTSF08,		// not used
-	VTSF16,		// not used
-	VTSF32,
-	VTSF64,
-};
-
-static REBCNT bit_sizes[4] = { 8, 16, 32, 64 };
-static REBCNT byte_sizes[4] = { 1, 2, 4, 8 };
-
-#define VECT_TYPE(s) ((s)->size & 0xff)
-#define VECT_BIT_SIZE(bits) (bit_sizes[bits & 3])
-#define VECT_BYTE_SIZE(bits) (byte_sizes[bits & 3])
-#define VAL_VEC_WIDTH(v) VECT_BYTE_SIZE(VECT_TYPE(VAL_SERIES(v)))
-
-
-
-/***********************************************************************
-**
 */	struct Reb_Series
 /*
 **		Series header points to data and keeps track of tail and size.
@@ -1225,7 +1473,7 @@ static REBCNT byte_sizes[4] = { 1, 2, 4, 8 };
 	REBCNT  flags;
 	union {
 		REBCNT size;	// used for vectors and bitsets
-		REBSER *series;	// MAP datatype uses this
+		REBSER *series;	// used by MAP (hashes) and by STRUCT (see below)
 		struct {
 			REBCNT wide:16;
 			REBCNT high:16;
@@ -1244,6 +1492,7 @@ static REBCNT byte_sizes[4] = { 1, 2, 4, 8 };
 #define	SERIES_FLAGS(s)	 ((s)->flags)
 #define	SERIES_WIDE(s)	 (((s)->sizes) & 0xff)
 #define SERIES_DATA(s)   ((s)->data)
+#define SERIES_TEXT(s)   ((char*)SERIES_DATA(s))
 #define	SERIES_SKIP(s,i) (SERIES_DATA(s) + (SERIES_WIDE(s) * (i)))
 
 #define END_FLAG 0x80000000  // Indicates end of block as an index (from DO_NEXT)
@@ -1276,8 +1525,8 @@ static REBCNT byte_sizes[4] = { 1, 2, 4, 8 };
 // Optimized expand when at tail (but, does not reterminate)
 #define EXPAND_SERIES_TAIL(s,l) if (SERIES_FITS(s, l)) s->tail += l; else Expand_Series(s, AT_TAIL, l)
 #define RESIZE_SERIES(s,l) s->tail = 0; if (!SERIES_FITS(s, l)) Expand_Series(s, AT_TAIL, l); s->tail = 0
-#define RESET_SERIES(s) s->tail = 0; TERM_SERIES(s)
-#define RESET_TAIL(s) s->tail = 0
+#define RESET_TAIL(s) s->tail = 0; SERIES_CLR_FLAG(s, SER_UTF8);
+#define RESET_SERIES(s) RESET_TAIL(s); TERM_SERIES(s);
 
 // Clear all and clear to tail:
 #define CLEAR_SERIES(s) CLEAR(SERIES_DATA(s), SERIES_SPACE(s))
@@ -1293,9 +1542,12 @@ static REBCNT byte_sizes[4] = { 1, 2, 4, 8 };
 #define	AT_TAIL	((REBCNT)(~0))	// Extend series at tail
 
 // Is it a byte-sized series? (this works because no other odd size allowed)
+#ifdef BYTE_SIZE // macOS SDK used the same name
+#undef BYTE_SIZE
+#endif
 #define BYTE_SIZE(s) (SERIES_SIZES(s) & 1)
 #define VAL_BYTE_SIZE(v) (BYTE_SIZE(VAL_SERIES(v)))
-#define VAL_STR_IS_ASCII(v) (VAL_BYTE_SIZE(v) && !Is_Not_ASCII(VAL_BIN_DATA(v), VAL_LEN(v)))
+#define VAL_STR_IS_ASCII(v) (VAL_BYTE_SIZE(v) && Is_ASCII(VAL_BIN_DATA(v), VAL_LEN(v)))
 
 // Series Flags (max32):
 enum {
@@ -1308,6 +1560,12 @@ enum {
 	SER_PROT = 1<<6,	// Series is protected from modification
 	SER_MON  = 1<<7,	// Monitoring
 	SER_INT  = 1<<8,	// Series data is internal (loop frames) and should not be accessed by users
+	SER_UTF8 = 1<<9,	// Series contains not only ASCII characters
+	SER_SLICE= 1<<10,	// Series is sliced (side link contains the original)
+	SER_SIZEP= 1<<11,   // Series is protected from length modification only (e.g. sliced series)
+	SER_HASH = 1<<12,   // Block series has a hash table of its values in the series link (hash!)
+	SER_SHARE= 1<<13,   // Frame word list is (or was) used by more frames (copy it before modification)
+	SER_MAP  = 1<<14,   // Block series holds the key/value pairs of a map! (its link is the map's hash table, if any)
 };
 
 #define SERIES_SET_FLAG(s, f) (SERIES_FLAGS(s) |=  (f))
@@ -1330,8 +1588,29 @@ enum {
 #define PROTECT_SERIES(s) SERIES_SET_FLAG(s, SER_PROT)
 #define UNPROTECT_SERIES(s)  SERIES_CLR_FLAG(s, SER_PROT)
 #define IS_PROTECT_SERIES(s) SERIES_GET_FLAG(s, SER_PROT)
+#define UTF8_SERIES(s)       SERIES_SET_FLAG(s, SER_UTF8)
+#define IS_UTF8_SERIES(s)    SERIES_GET_FLAG(s, SER_UTF8)
+#define IS_UTF8_STRING(v)    SERIES_GET_FLAG(VAL_SERIES(v), SER_UTF8)
+#define SLICE_SERIES(s)      SERIES_SET_FLAG(s, SER_EXT|SER_SLICE|SER_SIZEP)
+#define IS_SLICE_SERIES(s)   SERIES_GET_FLAG(s, SER_SLICE)
+#define IS_FIXED_SIZE(s)     SERIES_GET_FLAG(s, SER_LOCK|SER_SIZEP)
+#define IS_FIXED_SIZE_VALUE(v) SERIES_GET_FLAG(VAL_SERIES(v), SER_LOCK|SER_SIZEP)
+#define SHARE_SERIES(s)      SERIES_SET_FLAG(s, SER_SHARE)
+#define IS_SHARED_SERIES(s)  SERIES_GET_FLAG(s, SER_SHARE)
+#define IS_HASH_SERIES(s)    SERIES_GET_FLAG(s, SER_HASH)
+#define SET_HASH_SERIES(s,h) ((s)->series = (h), SERIES_SET_FLAG(s, SER_HASH))
+// Drops the hash table of a modified series (it is rebuilt when needed again)
+#define DROP_SERIES_HASH(s)  do { if (IS_HASH_SERIES(s)) { SERIES_CLR_FLAG(s, SER_HASH); (s)->series = NULL; } } while (0)
+// Number of block values already added to the hash table (stored in the table's size field)
+#define HASH_COUNT(hser)     ((hser)->size)
+// Number of live (not removed) entries of a map (stored in its hash table's size field)
+#define MAP_LIVE_COUNT(hser) ((hser)->size)
+
+#define MAP_SERIES(s)        SERIES_SET_FLAG(s, SER_MAP)
+#define IS_MAP_SERIES(s)     SERIES_GET_FLAG(s, SER_MAP)
 
 #define TRAP_PROTECT(s) if (IS_PROTECT_SERIES(s)) Trap0(RE_PROTECTED)
+#define TRAP_FIXED_SIZE(s) if (IS_FIXED_SIZE(s)) Trap0(RE_FIXED_SIZED_SERIES)
 
 #ifdef SERIES_LABELS
 #define LABEL_SERIES(s,l) s->label = (l)
@@ -1349,6 +1628,13 @@ enum {
 #define	CHECK_MARK(s,d) if (!IS_MARK_SERIES(s)) Mark_Series(s, d);
 #endif
 
+// Using the mark queue only if we are deep enough
+#define	QUEUE_CHECK_MARK(s,d) \
+		if (!IS_MARK_SERIES(s)) {\
+			if (depth < 64) Mark_Series(s, d); \
+			else Queue_Mark_Series(s);\
+		}
+
 //#define LABEL_SERIES(s,l) s->label = (l)
 #define IS_BLOCK_SERIES(s) (SERIES_WIDE(s) == sizeof(REBVAL))
 
@@ -1364,303 +1650,6 @@ enum {
 **
 ***********************************************************************/
 
-#pragma pack()
-//#include "reb-gob.h"
-/***********************************************************************
-**
-**  REBOL [R3] Language Interpreter and Run-time Environment
-**
-**  Copyright 2012 REBOL Technologies
-**  REBOL is a trademark of REBOL Technologies
-**
-**  Licensed under the Apache License, Version 2.0 (the "License");
-**  you may not use this file except in compliance with the License.
-**  You may obtain a copy of the License at
-**
-**  http://www.apache.org/licenses/LICENSE-2.0
-**
-**  Unless required by applicable law or agreed to in writing, software
-**  distributed under the License is distributed on an "AS IS" BASIS,
-**  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-**  See the License for the specific language governing permissions and
-**  limitations under the License.
-**
-************************************************************************
-**
-**  Summary: Graphical compositing objects
-**  Module:  reb-gob.h
-**  Author:  Carl Sassenrath
-**  Description:
-**		GOBs are lower-level graphics object used by the compositing
-**		and rendering system. Because a GUI can contain thousands of
-**		GOBs, they are designed and structured to be simple and small.
-**		Note that GOBs are also used for windowing.
-**	Warning:
-**		GOBs are allocated from a special pool and
-**		are accounted for by the standard garbage collector.
-**
-***********************************************************************/
-#ifndef REB_GOB_H
-#define REB_GOB_H
-
-//#include "reb-view.h"
-/***********************************************************************
-**
-**  REBOL [R3] Language Interpreter and Run-time Environment
-**
-**  Copyright 2012 REBOL Technologies
-**  REBOL is a trademark of REBOL Technologies
-**
-**  Additional code modifications and improvements Copyright 2012 Saphirion AG
-**
-**  Licensed under the Apache License, Version 2.0 (the "License");
-**  you may not use this file except in compliance with the License.
-**  You may obtain a copy of the License at
-**
-**  http://www.apache.org/licenses/LICENSE-2.0
-**
-**  Unless required by applicable law or agreed to in writing, software
-**  distributed under the License is distributed on an "AS IS" BASIS,
-**  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-**  See the License for the specific language governing permissions and
-**  limitations under the License.
-**
-************************************************************************
-**
-**  Title: Misc View related shared definitions
-**  Author: Richard Smolak 
-**
-************************************************************************
-**
-**  NOTE to PROGRAMMERS:
-**
-**    1. Keep code clear and simple.
-**    2. Document unusual code, reasoning, or gotchas.
-**    3. Use same style for code, vars, indent(4), comments, etc.
-**    4. Keep in mind Linux, OS X, BSD, big/little endian CPUs.
-**    5. Test everything, then test it again.
-**
-***********************************************************************/
-
-extern REBXYF log_size;
-extern REBXYF phys_size;
-
-#define LOG_COORD_X(p)	((p) * log_size.x)
-#define LOG_COORD_Y(p)	((p) * log_size.y)
-#define PHYS_COORD_X(p)	((p) * phys_size.x)
-#define PHYS_COORD_Y(p)	((p) * phys_size.y)
-
-typedef enum {
-	SM_SCREEN_NUM,
-	SM_SCREEN_WIDTH,
-	SM_SCREEN_HEIGHT,
-	SM_SCREEN_X,
-	SM_SCREEN_Y,
-	SM_VIRTUAL_SCREEN_WIDTH,
-	SM_VIRTUAL_SCREEN_HEIGHT,
-	SM_WORK_WIDTH,
-	SM_WORK_HEIGHT,
-	SM_TITLE_HEIGHT,
-	SM_SCREEN_DPI_X,
-	SM_SCREEN_DPI_Y,
-	SM_BORDER_WIDTH,
-	SM_BORDER_HEIGHT,
-	SM_BORDER_FIXED_WIDTH,
-	SM_BORDER_FIXED_HEIGHT,
-	SM_WINDOW_MIN_WIDTH,
-	SM_WINDOW_MIN_HEIGHT,
-	SM_WORK_X,
-	SM_WORK_Y
-} METRIC_TYPE;
-
-
-enum GOB_FLAGS {		// GOB attribute and option flags
-	GOBF_TOP = 0,		// Top level (window or output image)
-	GOBF_WINDOW,		// Window (parent is OS window reference)
-	GOBF_OPAQUE,		// Has no alpha
-	GOBF_STATIC,		// Does not change
-	GOBF_HIDDEN,		// Is hidden (e.g. hidden window)
-	GOBF_RESIZE,		// Can be resized
-	GOBF_NO_TITLE,		// Has window title
-	GOBF_NO_BORDER,		// Has window border
-	GOBF_DROPABLE,		// Let window receive drag and drop
-	GOBF_TRANSPARENT,	// Window is in transparent mode
-	GOBF_POPUP,			// Window is a popup (with owner window)
-	GOBF_MODAL,			// Modal event filtering
-	GOBF_ON_TOP,		// The window is always on top
-	GOBF_ACTIVE,		// Window is active
-	GOBF_MINIMIZE,		// Window is minimized
-	GOBF_MAXIMIZE,		// Window is maximized
-	GOBF_RESTORE,		// Window is restored
-	GOBF_FULLSCREEN,	// Window is fullscreen
-};
-
-enum GOB_STATE {		// GOB state flags
-	GOBS_OPEN = 0,		// Window is open
-	GOBS_ACTIVE,		// Window is active
-	GOBS_NEW,			// Gob is new to pane (old-offset, old-size wrong)
-};
-
-enum GOB_TYPES {		// Types of content
-	GOBT_NONE = 0,
-	GOBT_COLOR,
-	GOBT_IMAGE,
-	GOBT_WIDGET,       // must be between IMAGE and STRING so GC can mark its content!
-	GOBT_STRING,
-	GOBT_DRAW,
-	GOBT_TEXT,
-	GOBT_EFFECT,
-	GOBT_MAX
-};
-
-enum GOB_DTYPES {		// Userdata types
-	GOBD_NONE = 0,
-	GOBD_OBJECT,
-	GOBD_BLOCK,
-	GOBD_STRING,
-	GOBD_BINARY,
-	GOBD_RESV,			// unicode
-	GOBD_INTEGER
-};
-
-#pragma pack(4)
-
-typedef struct rebol_gob REBGOB;
-
-struct rebol_gob {		// size: 64 bytes!
-	REBCNT flags;		// option flags
-	REBCNT state;		// state flags
-
-	REBSER *pane;		// List of child GOBs
-	REBGOB *parent;		// Parent GOB (or window ptr)
-
-	REBYTE alpha;		// transparency
-	REBYTE ctype;		// content data type
-	REBYTE dtype;		// pointer data type
-	REBYTE resv;		// reserved
-
-	union {
-		REBGOB *owner;	// temp field - reused for different things
-	};
-
-	REBSER *content;	// content value (block, string, color)
-	REBSER *data;		// user defined data
-
-	REBXYF offset;		// location
-	REBXYF size;
-	REBXYF old_offset;	// prior location
-	REBXYF old_size;	// prior size
-};
-#pragma pack()
-
-typedef struct gob_window {				// Maps gob to window
-	REBGOB *gob;
-	void* win;
-	void* compositor;
-} REBGOBWINDOWS;
-
-#define GOB_X(g)		((g)->offset.x)
-#define GOB_Y(g)		((g)->offset.y)
-#define GOB_W(g)		((g)->size.x)
-#define GOB_H(g)		((g)->size.y)
-
-#define GOB_LOG_X(g)		(LOG_COORD_X((g)->offset.x))
-#define GOB_LOG_Y(g)		(LOG_COORD_Y((g)->offset.y))
-#define GOB_LOG_W(g)		(LOG_COORD_X((g)->size.x))
-#define GOB_LOG_H(g)		(LOG_COORD_Y((g)->size.y))
-
-#define GOB_X_INT(g)	ROUND_TO_INT((g)->offset.x)
-#define GOB_Y_INT(g)	ROUND_TO_INT((g)->offset.y)
-#define GOB_W_INT(g)	ROUND_TO_INT((g)->size.x)
-#define GOB_H_INT(g)	ROUND_TO_INT((g)->size.y)
-
-#define GOB_LOG_X_INT(g)	ROUND_TO_INT(LOG_COORD_X((g)->offset.x))
-#define GOB_LOG_Y_INT(g)	ROUND_TO_INT(LOG_COORD_Y((g)->offset.y))
-#define GOB_LOG_W_INT(g)	ROUND_TO_INT(LOG_COORD_X((g)->size.x))
-#define GOB_LOG_H_INT(g)	ROUND_TO_INT(LOG_COORD_Y((g)->size.y))
-
-#define GOB_XO(g)		((g)->old_offset.x)
-#define GOB_YO(g)		((g)->old_offset.y)
-#define GOB_WO(g)		((g)->old_size.x)
-#define GOB_HO(g)		((g)->old_size.y)
-#define GOB_XO_INT(g)	ROUND_TO_INT((g)->old_offset.x)
-#define GOB_YO_INT(g)	ROUND_TO_INT((g)->old_offset.y)
-#define GOB_WO_INT(g)	ROUND_TO_INT((g)->old_size.x)
-#define GOB_HO_INT(g)	ROUND_TO_INT((g)->old_size.y)
-
-#define CLEAR_GOB_STATE(g) ((g)->state = 0)
-
-#define SET_GOB_FLAG(g,f)       SET_FLAG((g)->flags, f)
-#define GET_GOB_FLAG(g,f)       GET_FLAG((g)->flags, f)
-#define CLR_GOB_FLAG(g,f)       CLR_FLAG((g)->flags, f)
-#define CLR_GOB_FLAGS(g,f,h)    CLR_FLAGS((g)->flags, f, h)
-#define SET_GOB_STATE(g,f)      SET_FLAG((g)->state, f)
-#define GET_GOB_STATE(g,f)      GET_FLAG((g)->state, f)
-#define CLR_GOB_STATE(g,f)      CLR_FLAG((g)->state, f)
-#define CLR_GOB_STATES(g,f,h)   CLR_FLAGS((g)->state, f, h)
-
-#define GOB_ALPHA(g)		((g)->alpha)
-#define GOB_TYPE(g)			((g)->ctype)
-#define SET_GOB_TYPE(g,t)	((g)->ctype = (t))
-#define GOB_DTYPE(g)		((g)->dtype)
-#define SET_GOB_DTYPE(g,t)	((g)->dtype = (t))
-#define GOB_DATA(g)			((g)->data)
-#define SET_GOB_DATA(g,v)	((g)->data = (v))
-#define GOB_TMP_OWNER(g)	((g)->owner)
-
-#define IS_GOB_OPAQUE(g)  GET_GOB_FLAG(g, GOBF_OPAQUE)
-#define SET_GOB_OPAQUE(g) SET_GOB_FLAG(g, GOBF_OPAQUE)
-#define CLR_GOB_OPAQUE(g) CLR_GOB_FLAG(g, GOBF_OPAQUE)
-
-#define GOB_PANE(g)		((g)->pane)
-#define GOB_PARENT(g)	((g)->parent)
-#define GOB_CONTENT(g)	((g)->content)
-
-#define GOB_WIDGET_HANDLE(g) (BLK_HEAD(GOB_CONTENT(g)))
-#define GOB_WIDGET_TYPE(g) (BLK_SKIP(GOB_CONTENT(g), 1))
-#define GOB_WIDGET_SPEC(g) (BLK_SKIP(GOB_CONTENT(g), 2))
-#define GOB_WIDGET_DATA(g) (BLK_SKIP(GOB_CONTENT(g), 3))
-
-// Control dependencies on series structures:
-#ifdef REB_DEF
-#define GOB_STRING(g)	SERIES_DATA(GOB_CONTENT(g))
-#define GOB_TAIL(g)		SERIES_TAIL((g)->pane)
-#define GOB_HEAD(g)		((REBGOB **)(SERIES_DATA(GOB_PANE(g))))
-#else
-#define GOB_STRING(g)	((REBYTE *)RL_Series(GOB_CONTENT(g), (REBCNT)RXI_SER_DATA))
-#define GOB_TAIL(g)		((REBCNT)RL_Series(GOB_PANE(g), (REBCNT)RXI_SER_TAIL))
-#define GOB_HEAD(g)		((REBGOB **)RL_Series(GOB_PANE(g), (REBCNT)RXI_SER_DATA))
-#endif
-#define GOB_BITMAP(g)	GOB_STRING(g)
-#define GOB_SKIP(g,n)	(GOB_HEAD(g)+n)
-
-#define IS_WINDOW(g)	(GOB_PARENT(g) == Gob_Root && GET_GOB_FLAG(g, GOBF_WINDOW))
-
-#define IS_GOB_COLOR(g)	 (GOB_TYPE(g) == GOBT_COLOR)
-#define IS_GOB_DRAW(g)	 (GOB_CONTENT(g) && GOB_TYPE(g) == GOBT_DRAW)
-#define IS_GOB_IMAGE(g)	 (GOB_CONTENT(g) && GOB_TYPE(g) == GOBT_IMAGE)
-#define IS_GOB_EFFECT(g) (GOB_CONTENT(g) && GOB_TYPE(g) == GOBT_EFFECT)
-#define IS_GOB_STRING(g) (GOB_CONTENT(g) && GOB_TYPE(g) == GOBT_STRING)
-#define IS_GOB_TEXT(g)   (GOB_CONTENT(g) && GOB_TYPE(g) == GOBT_TEXT)
-
-// GC Flags:
-enum {
-	GOB_MARK = 1,		// Gob was found during GC mark scan.
-	GOB_USED = 1<<1		// Gob is used (not free).
-};
-
-#define IS_GOB_MARK(g)	((g)->resv & GOB_MARK)
-#define MARK_GOB(g)		((g)->resv |= GOB_MARK)
-#define UNMARK_GOB(g)	((g)->resv &= ~GOB_MARK)
-#define IS_GOB_USED(g)	((g)->resv & GOB_USED)
-#define USE_GOB(g)		((g)->resv |= GOB_USED)
-#define FREE_GOB(g)		((g)->resv &= ~GOB_USED)
-
-extern REBGOB *Gob_Root; // Top level GOB (the screen)
-
-#endif
-#pragma pack(4)
-
 typedef struct Reb_Series_Ref
 {
 	REBSER	*series;
@@ -1669,6 +1658,7 @@ typedef struct Reb_Series_Ref
 		REBSER	*side;		// lookaside block for lists/hashes/images
 		REBINT  back;		// (Used in DO for stack back linking)
 //		REBFRM	*frame;		// (may also be used as frame for binding blocks)
+		REBFLG  vtype;      // vector! type encoding
 	} link;
 } REBSRI;
 
@@ -1685,6 +1675,7 @@ typedef struct Reb_Series_Ref
 #define	VAL_SERIES_FRAME(v) ((v)->data.series.link.frame)
 #define VAL_SERIES_WIDTH(v) (SERIES_WIDE(VAL_SERIES(v)))
 #define VAL_LIMIT_SERIES(v) if (VAL_INDEX(v) > VAL_TAIL(v)) VAL_INDEX(v) = VAL_TAIL(v)
+#define VAL_IS_UTF8(v)      IS_UTF8_SERIES(VAL_SERIES(v))
 
 #define DIFF_PTRS(a,b) (REBCNT)((REBYTE*)a - (REBYTE*)b)
 
@@ -1708,6 +1699,7 @@ typedef struct Reb_Series_Ref
 #define BIN_SKIP(s, n)	(((REBYTE *)((s)->data))+(n))
 #define	BIN_LEN(s)		(SERIES_TAIL(s))
 #define VAL_BIN_AT(v)   ((REBYTE*)(BIN_DATA(VAL_SERIES(v))+VAL_INDEX(v)))
+#define VAL_BIN_LEN(v)  ((SERIES_TAIL(VAL_SERIES(v)) - VAL_INDEX(v)))
 
 // Arg is a unicode series:
 #define UNI_HEAD(s)		((REBUNI *)((s)->data))
@@ -1743,7 +1735,12 @@ typedef struct Reb_Series_Ref
 
 // Get a char, from either byte or unicode string:
 #define GET_ANY_CHAR(s,n)   (REBUNI)(BYTE_SIZE(s) ? BIN_HEAD(s)[n] : UNI_HEAD(s)[n])
-#define SET_ANY_CHAR(s,n,c) if BYTE_SIZE(s) BIN_HEAD(s)[n]=((REBYTE)c); else UNI_HEAD(s)[n]=((REBUNI)c)
+#define GET_UTF8_CHAR(s,n) (REBU32)(IS_UTF8_SERIES(s) ? UTF8_Get_Codepoint(BIN_SKIP(s, n)) : BIN_HEAD(s)[n])
+#define SET_ANY_CHAR(s,n,c) \
+		if (c > 0x7F || IS_UTF8_SERIES(s)) { \
+			UTF8_SERIES(s); \
+			UTF8_Replace_Codepoint(s, n, c); \
+		} else BIN_HEAD(s)[n] = (REBYTE)c;
 #define GET_CHAR_UNI(f,p,i) (uni ? ((REBUNI*)p)[i] : ((REBYTE*)bp)[i])
 
 #define VAL_ANY_CHAR(v) GET_ANY_CHAR(VAL_SERIES(v), VAL_INDEX(v))
@@ -1761,6 +1758,86 @@ typedef struct Reb_Series_Ref
 			if (MOLD_OVER_LIMIT(mold)) return;                \
 			if (MOLD_REST(mold) < len) len = MOLD_REST(mold); \
 		}
+
+/***********************************************************************
+**
+**	VECTOR
+**
+***********************************************************************/
+
+// Encoding identifiers:
+enum {
+	VTSI08, VTSI16, VTSI32, VTSI64,
+	VTUI08, VTUI16, VTUI32, VTUI64,
+	VTSF08, VTSF16, VTSF32, VTSF64, // VTSF08 and VTSF16 not used!
+	VT_MAX,
+};
+
+// Elements are structs - their size is not encoded in the type identifier!
+#define VTSTRUCT  VT_MAX
+
+#define VECT_BB_MASK    0x00000003  // bits 1..0   -- bit-width code (0-3)
+#define VECT_SIGN_MASK  0x00000004  // bit  2      -- signed flag
+#define VECT_TYPE_MASK  0x00000008  // bit  3      -- float flag
+
+#define VECT_BB_SHIFT    0
+#define VECT_SIGN_SHIFT  2
+#define VECT_TYPE_SHIFT  3
+
+// Encode vector element type from components
+#define VECT_MAKE_TYPE(bb, sign, isfloat) \
+    ( (isfloat) ? (VTSF08 + (bb)) \
+    : (sign)    ? (VTSI08 + (bb)) \
+    :             (VTUI08 + (bb)) )
+
+#define VECT_INFO_TYPE_MASK   0x000000FF
+#define VECT_INFO_ROWS_SHIFT  8
+#define VECT_INFO_ROWS_MAX   (0xFFFFFFFFu >> VECT_INFO_ROWS_SHIFT) // 0x00FFFFFF = 16777215
+
+#define VAL_VEC_INFO(v)   ((v)->data.series.link.vtype)           // raw packed field
+#define VAL_VEC_TYPE(v)   (VAL_VEC_INFO(v) & VECT_INFO_TYPE_MASK) // one of VTSI08..VTSF64
+#define VAL_VEC_ROWS(v)   ((REBCNT)VAL_VEC_INFO(v) >> VECT_INFO_ROWS_SHIFT)
+#define VAL_VEC_SET_ROWS(v,r) \
+	(VAL_VEC_INFO(v) = (VAL_VEC_INFO(v) & VECT_INFO_TYPE_MASK) | ((REBCNT)(r) << VECT_INFO_ROWS_SHIFT))
+#define VAL_VEC_COLS(v) \
+	(VAL_VEC_ROWS(v) ? VAL_TAIL(v) / VAL_VEC_ROWS(v) : 0)
+
+// Derive width from the low 2 bits of the enum value
+#define VECT_BITS(vtype) (8 << (vtype & 3))
+#define VECT_WIDE(vtype) (1 << (vtype & 3))
+// Sign: unsigned identifiers start at VTUI08=4, so bit 2 is the sign flag
+#define VECT_SIGN(vtype) ((vtype & 4) == 0) // 0=signed, 1=unsigned
+// Float: float identifiers start at VTSF08=8, so bit 3 is the float flag
+#define VECT_DECI(vtype) ((vtype & 8) != 0)
+#define VECT_DIMS(vtype) 1 // TODO!
+
+// Struct elements have an arbitrary size which cannot be derived from the type
+// identifier, so it is kept as the series width - and that one is 8 bits only!
+#define VECT_IS_STRUCT(vtype)  ((vtype) == VTSTRUCT)
+#define VECT_STRUCT_MAX_SIZE   255
+
+#define VAL_VEC_IS_STRUCT(v) VECT_IS_STRUCT(VAL_VEC_TYPE(v))
+// A vector of structs keeps the element's field list in the series link, just
+// like a struct's data series does, so that an element may be used as a struct
+// view. Both the fields and the specification are protected from the GC when
+// the struct is prepared, so there is nothing to mark here.
+#define VAL_VEC_STRUCT(v) (VAL_SERIES(v)->series)
+
+#define VAL_VEC_BITS(v)  (VECT_BITS(VAL_VEC_INFO(v)))
+#define VAL_VEC_WIDE(v)  (VAL_VEC_IS_STRUCT(v) ? SERIES_WIDE(VAL_SERIES(v)) : VECT_WIDE(VAL_VEC_INFO(v)))
+#define VAL_VEC_SIGN(v)  (VECT_SIGN(VAL_VEC_INFO(v)))  
+#define VAL_VEC_DECI(v)  (VECT_DECI(VAL_VEC_INFO(v)))  
+
+#define VAL_VEC_TAIL(v)  VAL_TAIL(v)
+#define VAL_VEC_HEAD(v)  (VAL_BIN_HEAD(v))
+#define VAL_VEC_DATA(v)  (VAL_BIN_HEAD(v) + VAL_INDEX(v) * VAL_VEC_WIDE(v))
+
+#define SET_VECTOR(v,s,t) \
+	VAL_SERIES(v)=(s), \
+	VAL_VEC_INFO(v) = ((t) & VECT_INFO_TYPE_MASK) | (1 << VECT_INFO_ROWS_SHIFT), \
+	VAL_INDEX(v)=0, \
+	VAL_SET(v, REB_VECTOR)
+
 
 /***********************************************************************
 **
@@ -1889,12 +1966,12 @@ typedef struct Reb_Side {		// lookaside series
 	REBCNT	past;		// prior element
 } REBLAB;
 
-#define LIST_HEAD(s)	((REBLAB *)((s)->data))
-#define LIST_SKIP(s,n)	(((REBLAB *)((s)->data))+(n))
-
-#define	VAL_LIST(v)		LIST_HEAD(VAL_SERIES_SIDE(v))
-
-#define	SET_LIST(v,s,l)	VAL_SERIES(v)=(s), VAL_INDEX(v)=0, VAL_SER_LIST(v)=(l), VAL_SET(v, REB_LIST)
+//#define LIST_HEAD(s)	((REBLAB *)((s)->data))
+//#define LIST_SKIP(s,n)	(((REBLAB *)((s)->data))+(n))
+//
+//#define	VAL_LIST(v)		LIST_HEAD(VAL_SERIES_SIDE(v))
+//
+//#define	SET_LIST(v,s,l)	VAL_SERIES(v)=(s), VAL_INDEX(v)=0, VAL_SER_LIST(v)=(l), VAL_SET(v, REB_LIST)
 
 
 /***********************************************************************
@@ -2033,7 +2110,7 @@ typedef struct Reb_Object {
 #define VAL_OBJ_WORDS(v)	FRM_WORD_SERIES((v)->data.object.frame)
 #define VAL_OBJ_WORD(v,n)	BLK_SKIP(VAL_OBJ_WORDS(v), (n))
 //#define VAL_OBJ_SPEC(v)		((v)->data.object.spec)
-#define	CLONE_OBJECT(c)		Copy_Series(c)
+#define	CLONE_OBJECT(c)		Clone_Frame(c)
 
 #define	VAL_MOD_FRAME(v)	((v)->data.object.frame)
 #define VAL_MOD_BODY(v)		((v)->data.object.body)
@@ -2092,23 +2169,6 @@ typedef struct Reb_Error {
 
 /***********************************************************************
 **
-**	GOBS - Graphic Objects
-**
-***********************************************************************/
-
-typedef struct Reb_Gob {
-	REBGOB *gob;
-	REBCNT index;
-} REBGBO;
-
-#define	VAL_GOB(v)			((v)->data.gob.gob)
-#define	VAL_GOB_INDEX(v)	((v)->data.gob.index)
-#define SET_GOB(v,g)		VAL_SET(v, REB_GOB), VAL_GOB(v)=g, VAL_GOB_INDEX(v)=0
-
-typedef struct rebol_compositor_ctx REBCMP; // Rebol compositor context
-
-/***********************************************************************
-**
 **	FUNCTIONS - Natives, actions, operators, and user functions
 **
 ***********************************************************************/
@@ -2149,6 +2209,16 @@ typedef struct Reb_Function {
 #define VAL_FUNC_ACT(v)       ((v)->data.func.func.act)
 #define VAL_FUNC_ARGC(v)	  SERIES_TAIL((v)->data.func.args)
 
+// Function attribute flags (R2-style spec block, e.g. [[throw] arg]).
+// Stored in the header's RESV byte (see Reb_Header) of function! and
+// closure! values only. VAL_SET clears them, so set after VAL_SET.
+enum {
+	FUNC_THROW = 0,	// RETURN/EXIT are not caught; they pass to the caller
+	FUNC_CATCH,		// errors escaping the function are reported at its call site
+};
+#define VAL_FUNC_FLAGS(v)		((v)->flags.flags.resv)
+#define VAL_FUNC_GET_FLAG(v,n)	GET_FLAG(VAL_FUNC_FLAGS(v), n)
+
 typedef struct Reb_Path_Value {
 	REBVAL *value;	// modified
 	REBVAL *select;	// modified
@@ -2158,6 +2228,10 @@ typedef struct Reb_Path_Value {
 	REBVAL *setval;	// static
 	REBVAL *orig;	// static
 } REBPVS;
+
+// Sets `ret` for the field named by `word` (always a word!) and returns TRUE,
+// or returns FALSE for an unknown field. `ctx` is passed through untouched.
+typedef REBOOL (*REB_QUERY_FN)(REBVAL *value, REBVAL *word, REBVAL *ret, void *ctx);
 
 enum Path_Eval_Result {
 	PE_OK,
@@ -2211,7 +2285,17 @@ enum Handle_Flags {
 	HANDLE_CONTEXT_MARKED = 1 << 3,  // used in handle's context (HOB)
 	HANDLE_CONTEXT_USED   = 1 << 4,  // --//--
 	HANDLE_CONTEXT_LOCKED = 1 << 5,  // so Rebol will not GC the handle if C side still depends on it
+	HANDLE_CONTEXT_RELEASED = 1 << 6, // released explicitly; the HOB stays allocated until GC finds it unreferenced
+	HANDLE_CONTEXT_INLINE   = 1 << 7, // data (up to a pointer in size) is stored in the hob's data slot itself
 };
+
+/***********************************************************************
+**  Which flags are part of what a handle IS.
+**
+**  The low three say what kind of payload the value carries; the rest
+**  are context bookkeeping which changes while the value does not.
+***********************************************************************/
+#define HANDLE_VALUE_FLAGS  (HANDLE_SERIES | HANDLE_RELEASABLE | HANDLE_CONTEXT)
 
 enum Handle_Spec_Flags {
 	HANDLE_REQUIRES_HOB_ON_FREE = 1 << 0
@@ -2228,8 +2312,8 @@ typedef struct Reb_Handle_Spec {
 
 typedef struct Reb_Handle_Context {
 	union {
-		REBYTE *data; // Pointer to raw data
-		void *handle; // Unspecified pointer (external handle)
+		REBYTE *data;   // Allocated data - reach it only through HOB_DATA(hob)!
+		void   *handle; // Inline value of a context up to pointer size (e.g. a foreign pointer)
 	};
 	REBCNT  sym;      // Index of the word's symbol. Used as a handle's type!
 	REBFLG  flags:16; // Handle_Flags (HANDLE_CONTEXT_MARKED and HANDLE_CONTEXT_USED)
@@ -2248,6 +2332,12 @@ typedef struct Reb_Handle {
 	REBFLG  flags;  // Handle_Flags
 } REBHAN;
 
+// The handle's data, wherever it lives. Data up to pointer size is stored in
+// the slot itself (no allocation; `handle` is that value), larger data in an
+// allocated block. The member is named data_ so that any direct use fails to
+// compile instead of misreading an inline value as a pointer.
+#define HOB_DATA(h)  (((h)->flags & HANDLE_CONTEXT_INLINE) ? (REBYTE*)&(h)->data : (h)->data)
+
 #define VAL_HANDLE(v)		((v)->data.handle.code)
 #define VAL_HANDLE_DATA(v)  ((v)->data.handle.data)
 #define VAL_HANDLE_CTX(v)   ((v)->data.handle.ctx)
@@ -2256,7 +2346,7 @@ typedef struct Reb_Handle {
 #define VAL_HANDLE_SYM(v)   ((v)->data.handle.sym)
 #define VAL_HANDLE_FLAGS(v) ((v)->data.handle.flags)
 #define VAL_HANDLE_CONTEXT_FLAGS(v) (VAL_HANDLE_CTX(v)->flags)
-#define VAL_HANDLE_CONTEXT_DATA(v)  (VAL_HANDLE_CTX(v)->data)
+#define VAL_HANDLE_CONTEXT_DATA(v)  HOB_DATA(VAL_HANDLE_CTX(v))
 #define VAL_HANDLE_NAME(v)  VAL_SYM_NAME(BLK_SKIP(PG_Word_Table.series, VAL_HANDLE_SYM(v)))  // used in MOLD as an info about handle's type
 
 #define HANDLE_SET_FLAG(v, f) (VAL_HANDLE_FLAGS(v) |=  (f))
@@ -2277,10 +2367,77 @@ typedef struct Reb_Handle {
 #define IS_USED_HOB(h)         ((h)->flags &   HANDLE_CONTEXT_USED)   // used to detect if handle's context is still valid
 #define     USE_HOB(h)         ((h)->flags |=  HANDLE_CONTEXT_USED | HANDLE_CONTEXT_MARKED)
 #define   UNUSE_HOB(h)         ((h)->flags &= ~HANDLE_CONTEXT_USED)
+// A released HOB is no longer valid (not USED), but it is not returned to the
+// pool while any value may still refer to it - otherwise the next new handle
+// would get the same address and the stale value would see it as its own.
+#define IS_RELEASED_HOB(h)     ((h)->flags &   HANDLE_CONTEXT_RELEASED)
+#define IS_ALLOCATED_HOB(h)    ((h)->flags &  (HANDLE_CONTEXT_USED | HANDLE_CONTEXT_RELEASED))
 #define IS_MARK_HOB(h)         ((h)->flags &  (HANDLE_CONTEXT_MARKED | HANDLE_CONTEXT_LOCKED)) // GC marks still used handles, so these are not released
 #define    MARK_HOB(h)         ((h)->flags |=  HANDLE_CONTEXT_MARKED)
 #define  UNMARK_HOB(h)         ((h)->flags &= ~HANDLE_CONTEXT_MARKED)
 #define MARK_HANDLE_CONTEXT(v) (MARK_HOB(VAL_HANDLE_CTX(v)))
+
+
+/***********************************************************************
+**
+**	CHECKSUM METHOD - a digest in the checksum registry
+**
+***********************************************************************/
+
+enum Checksum_Flags {
+	CHECKSUM_FINAL_KEEPS_STATE = 1 << 0, // final does not modify the state (no copy is made for it)
+	CHECKSUM_REPLACE           = 1 << 1, // registration may replace a built-in method of the same name
+};
+#define CHECKSUM_KNOWN_FLAGS (CHECKSUM_FINAL_KEEPS_STATE | CHECKSUM_REPLACE)
+
+typedef struct rebol_checksum_spec {
+	u32  digest_size;  // result size in bytes, 1..CHECKSUM_MAX_SIZE
+	u32  ctx_size;     // state size in bytes, allocated by the core
+	u32  block_size;   // HMAC block size, 1..CHECKSUM_MAX_SIZE; 0 = no HMAC
+	u32  flags;        // Checksum_Flags
+	void (*init)  (void *ctx);
+	void (*update)(void *ctx, REBYTE *data, REBCNT len);
+	void (*final) (void *ctx, REBYTE *digest);
+} REBCSP;
+
+#define CHECKSUM_MAX_SIZE 128
+
+
+/***********************************************************************
+**
+**	CIPHER - a cipher registered for the crypt port
+**
+***********************************************************************/
+
+enum Cipher_Flags {
+	CIPHER_REPLACE = 1 << 0,  // registration may replace a built-in cipher of the same name
+};
+#define CIPHER_KNOWN_FLAGS (CIPHER_REPLACE)
+#define CIPHER_MAX_TAG 16
+
+typedef struct rebol_cipher_spec {
+	u32  ctx_size;    // state size, allocated (zeroed) and freed by the core
+	u32  key_size;    // exact key length in bytes (at most 32; 64 with XTS builds)
+	u32  iv_min;      // accepted IV/nonce lengths in bytes (0 = none), at most 16
+	u32  iv_max;
+	u32  block_size;  // 0 = stream cipher; else only whole blocks are passed (at most 16)
+	u32  tag_size;    // AEAD: tag length (at most 16); 0 = not AEAD
+	u32  flags;       // Cipher_Flags
+	int  (*init)  (void *ctx, const REBYTE *key, const REBYTE *iv, u32 iv_len, int encrypt);
+	int  (*aad)   (void *ctx, const REBYTE *data, u32 len);           // AEAD: required
+	int  (*update)(void *ctx, const REBYTE *in, u32 len, REBYTE *out); // out gets len bytes
+	int  (*finish)(void *ctx, REBYTE *tag, u32 tag_len);              // AEAD: required
+	void (*free)  (void *ctx);                                        // optional
+	int  (*lengths)(void *ctx, u32 aad_len, u32 data_len, u32 tag_len); // optional: whole message at once
+} REBCIS;
+
+enum Cipher_Errors {         // a callback may return these to name the parameter at fault
+	CIPHER_ERR_KEY = 1,      // key refused (beyond its length)
+	CIPHER_ERR_IV,           // IV refused (beyond its length range)
+	CIPHER_ERR_TAG_LENGTH,
+	CIPHER_ERR_AAD_LENGTH,
+};                           // any other nonzero result is reported as `algorithm`
+
 
 /***********************************************************************
 **
@@ -2349,16 +2506,103 @@ typedef struct Reb_Typeset {
 ***********************************************************************/
 
 typedef struct Reb_Struct {
-	REBSER	*spec;
-	REBSER  *fields;	// fields definition
-	REBSER	*data;
+	REBSER *spec;
+	REBSER *data;
+	REBCNT offset;
+	//REBCNT flags;
 } REBSTU;
 
-#define VAL_STRUCT(v)       (v->data.structure)
-#define VAL_STRUCT_SPEC(v)  (v->data.structure.spec)
-#define VAL_STRUCT_FIELDS(v) ((v)->data.structure.fields)
-#define VAL_STRUCT_DATA(v)  (v->data.structure.data)
-#define VAL_STRUCT_DP(v)    (STR_HEAD(VAL_STRUCT_DATA(v)))
+typedef struct Reb_Struct_Field {
+	REBCNT sym;
+	REBINT type;      /* rebol type */
+	REBCNT offset;
+	REBCNT dimension; /* for arrays */
+	REBCNT size;      /* size of element, in bytes */
+
+	REBSER *spec;     /* for nested struct */
+
+	unsigned int array : 1;
+	unsigned int done : 1; /* field is initialized?, used by GC to decide if the value needs to be marked */
+} REBSTF;
+
+typedef struct Reb_Struct_Info {
+	REBCNT id;    // hash of the specification block
+	REBCNT size;  // length of the complete struct in bytes
+	REBCNT count; // number of struct fields
+	REBCNT name;  // optionaly registered name
+	REBCNT flags;
+	REBCNT hash;  // hash of field types
+} REBSTI;
+
+#define	SET_STRUCT(v) VAL_SET(v, REB_STRUCT), VAL_STRUCT_OFFSET(v) = 0
+
+#define STRUCT_OFFSET(s)     ((s)->offset)
+#define STRUCT_SPEC(s)       ((s)->spec)
+#define STRUCT_FIELDS_SER(s) (STRUCT_SPEC(s)->series)
+#define STRUCT_FIELDS(s)     ((REBSTF *)BLK_HEAD(STRUCT_FIELDS_SER(s)) + 1)
+#define STRUCT_FIELDS_NUM(s) (SERIES_TAIL(STRUCT_FIELDS_SER(s)) - 1)
+#define STRUCT_INFO(s)       ((REBSTI *)BLK_HEAD(STRUCT_FIELDS_SER(s)))
+#define STRUCT_DATA(s)       ((s)->data)
+#define STRUCT_DATA_BIN(s)   (BIN_SKIP(STRUCT_DATA(s), STRUCT_OFFSET(s)))
+#define STRUCT_ID(s)         (STRUCT_INFO(s)->id)
+#define STRUCT_SIZE(s)       (STRUCT_INFO(s)->size)   // complete size in bytes
+#define STRUCT_COUNT(s)      (STRUCT_INFO(s)->count)  // number of fields
+#define STRUCT_NAME(s)       (STRUCT_INFO(s)->name)
+#define STRUCT_FLAGS(s)      (STRUCT_INFO(s)->flags)
+#define STRUCT_HASH(s)       (STRUCT_INFO(s)->hash)
+#define STRUCT_NEEDS_MARK(s) ((STRUCT_FLAGS(s) & 1) != 0)
+#define STRUCT_PROTECTED(s)  ((STRUCT_FLAGS(s) & 2) != 0)
+
+#define VAL_STRUCT(v)        ((v)->data.structure)
+#define VAL_STRUCT_SPEC(v)   ((v)->data.structure.spec)
+#define VAL_STRUCT_OFFSET(v) ((v)->data.structure.offset)
+#define VAL_STRUCT_FIELDS(v) (VAL_STRUCT_SPEC(v)->series)
+#define VAL_STRUCT_DATA(v)   ((v)->data.structure.data)
+#define VAL_STRUCT_DATA_BIN(v) (BIN_SKIP(VAL_STRUCT_DATA(v), v->data.structure.offset))
+#define VAL_STRUCT_INFO(v)   ((REBSTI *)BLK_HEAD(VAL_STRUCT_FIELDS(v)))
+#define VAL_STRUCT_SIZE(v)   (((REBSTI *)BLK_HEAD(VAL_STRUCT_FIELDS(v)))->size)
+#define VAL_STRUCT_COUNT(v)  (((REBSTI *)BLK_HEAD(VAL_STRUCT_FIELDS(v)))->count)
+#define VAL_STRUCT_ID(v)     (((REBSTI *)BLK_HEAD(VAL_STRUCT_FIELDS(v)))->id)
+#define VAL_STRUCT_NAME(v)   (((REBSTI *)BLK_HEAD(VAL_STRUCT_FIELDS(v)))->name)
+#define VAL_STRUCT_FLAGS(v)  (((REBSTI *)BLK_HEAD(VAL_STRUCT_FIELDS(v)))->flags)
+#define VAL_STRUCT_HASH(v)  (((REBSTI *)BLK_HEAD(VAL_STRUCT_FIELDS(v)))->hash)
+#define VAL_STRUCT_NEEDS_MARK(v) ((((REBSTI *)BLK_HEAD(VAL_STRUCT_FIELDS(v)))->flags & 1) != 0)
+#define VAL_STRUCT_PROTECTED(v) ((((REBSTI *)BLK_HEAD(VAL_STRUCT_FIELDS(v)))->flags & 2) != 0)
+
+// A struct value is only a view into a data series: the root struct and the
+// values of all its (nested) struct fields share one data series and differ
+// just in the spec and the offset. The series link (otherwise used only by
+// MAP) holds the related field lists:
+//
+//     spec->series   field list (REBSTI + REBSTF array) of that specification
+//     data->series   field list of the ROOT struct of these data
+//
+// The root is needed by the GC: the data series is marked only once, so the
+// Rebol values in it must always be marked from the root of the data, even
+// when the data are reached from a value covering just a nested part of it.
+
+#define STRUCT_DATA_ROOT(s)     (STRUCT_DATA(s)->series)
+#define VAL_STRUCT_DATA_ROOT(v) (VAL_STRUCT_DATA(v)->series)
+
+// Accessors for a bare field list series (the GC has no REBSTU to use)
+#define FIELDS_INFO(ser)        ((REBSTI *)BLK_HEAD(ser))
+#define FIELDS_SPEC(ser)        ((ser)->series) // back-pointer to the spec block
+#define FIELDS_NEED_MARK(ser)   ((FIELDS_INFO(ser)->flags & STRUCT_FLAG_MARK) != 0)
+
+// Rebol values stored in a struct are accessed in place, so the fields
+// holding them must be aligned - see the `#pragma pack` above!
+#define STRUCT_VALUE_ALIGN 4
+
+// True when a struct field is a nested struct which holds Rebol values
+#define FIELD_SPEC_HAS_VALUES(f) \
+	((f)->spec && (f)->spec->series && FIELDS_NEED_MARK((f)->spec->series))
+
+enum {
+	STRUCT_FLAG_MARK      = 1, // holds Rebol values which the GC must mark
+	STRUCT_FLAG_PROTECTED = 2, // raw data modification is not allowed
+};
+
+
 
 /***********************************************************************
 **
@@ -2380,7 +2624,6 @@ typedef struct Reb_All {
 } REBALL;
 
 #define VAL_ALL_BITS(v) ((v)->data.all.bits)
-
 
 /***********************************************************************
 **
@@ -2405,7 +2648,7 @@ typedef struct Reb_All {
 		REBI64	integer;
 		REBU64	unteger;
 		REBDEC	decimal;
-		REBUNI  uchar;
+		REBCNT  uchar;
 		REBERR	error;
 		REBTYP	datatype;
 		REBFRM	frame;
@@ -2421,7 +2664,6 @@ typedef struct Reb_All {
 		REBLIB  library;
 		REBROT  routine;
 		REBSTU  structure;
-		REBGBO	gob;
 		REBUDT  utype;
 		REBDCI  deci;
 		REBHAN  handle;
@@ -2429,33 +2671,213 @@ typedef struct Reb_All {
 	} data;
 };
 
-#define ANY_SERIES(v)		(VAL_TYPE(v) >= REB_BINARY && VAL_TYPE(v) <= REB_LIT_PATH)
+#define ANY_SERIES(v)		(VAL_TYPE(v) >= REB_BINARY && VAL_TYPE(v) <= REB_HASH)
 #define ANY_STR(v)			(VAL_TYPE(v) >= REB_STRING && VAL_TYPE(v) <= REB_TAG)
 #define ANY_BINSTR(v)		(VAL_TYPE(v) >= REB_BINARY && VAL_TYPE(v) <= REB_TAG)
-#define ANY_BLOCK(v)		(VAL_TYPE(v) >= REB_BLOCK  && VAL_TYPE(v) <= REB_LIT_PATH)
+#define ANY_BLOCK(v)		(VAL_TYPE(v) >= REB_BLOCK  && VAL_TYPE(v) <= REB_HASH)
+#define ANY_BLOCK_OR_MAP(v) (VAL_TYPE(v) >= REB_BLOCK  && VAL_TYPE(v) <= REB_MAP)
 #define	ANY_WORD(v)			(VAL_TYPE(v) >= REB_WORD   && VAL_TYPE(v) <= REB_ISSUE)
 #define	ANY_PATH(v)			(VAL_TYPE(v) >= REB_PATH   && VAL_TYPE(v) <= REB_LIT_PATH)
 #define ANY_FUNC(v)			(VAL_TYPE(v) >= REB_NATIVE && VAL_TYPE(v) <= REB_FUNCTION)
 #define ANY_EVAL_BLOCK(v)	(VAL_TYPE(v) >= REB_BLOCK  && VAL_TYPE(v) <= REB_PAREN)
 #define ANY_OBJECT(v)		(VAL_TYPE(v) >= REB_OBJECT && VAL_TYPE(v) <= REB_PORT)
+#define ANY_NUMBER(v)	    (VAL_TYPE(v) >= REB_INTEGER && VAL_TYPE(v) <= REB_MONEY)
+#define ANY_SCALAR(v)	    (VAL_TYPE(v) >= REB_UNSET  && VAL_TYPE(v) <= REB_DATE)
 
-#define ANY_BLOCK_TYPE(t)   (t >= REB_BLOCK   && t <= REB_LIT_PATH)
+#define ANY_BLOCK_TYPE(t)   (t >= REB_BLOCK   && t <= REB_HASH)
 #define ANY_STR_TYPE(t)     (t >= REB_STRING  && t <= REB_TAG)
 
 #pragma pack()
 
 #endif // value.h
+//#include "reb-evtypes.h"
+/***********************************************************************
+**
+**  REBOL [R3] Language Interpreter and Run-time Environment
+**  Copyright 2012 REBOL Technologies
+**  Copyright 2012-2025 Rebol Open Source Contributors
+**  REBOL is a trademark of REBOL Technologies
+**  Licensed under the Apache License, Version 2.0
+**  This is a code-generated file.
+**
+************************************************************************
+**
+**  Title: Event Types
+**  Build: 3.22.22
+**  Date:  12-Dec-2026
+**  File:  reb-evtypes.h
+**
+**  AUTO-GENERATED FILE - Do not modify. (From: make-boot.reb)
+**
+***********************************************************************/
 
 
+#ifndef REB_EVTYPES_H
+#define REB_EVTYPES_H
 
-#ifndef API_EXPORT
-# define RL_API API_EXPORT
-# ifdef TO_WINDOWS
-#  define API_EXPORT __declspec(dllexport)
-# else
-#  define API_EXPORT __attribute__((visibility("default")))
-# endif
-#endif
+enum event_types {
+	EVT_IGNORE,                   // 0
+	EVT_INTERRUPT,                // 1
+	EVT_CUSTOM,                   // 2
+	EVT_ERROR,                    // 3
+	EVT_INIT,                     // 4
+	EVT_DEVICE,                   // 5
+	EVT_CALLBACK,                 // 6
+	EVT_SHUTDOWN,                 // 7
+	EVT_SUSPEND,                  // 8
+	EVT_RESUME,                   // 9
+	EVT_THEME_CHANGE,             // 10
+	EVT_OPEN = 32,                // 32
+	EVT_CLOSE,                    // 33
+	EVT_CONNECT,                  // 34
+	EVT_ACCEPT,                   // 35
+	EVT_READ,                     // 36
+	EVT_WRITE,                    // 37
+	EVT_WROTE,                    // 38
+	EVT_LOOKUP,                   // 39
+	EVT_READY,                    // 40
+	EVT_DONE,                     // 41
+	EVT_TIME,                     // 42
+	EVT_PENDING,                  // 43
+	EVT_SHOW = 64,                // 64
+	EVT_HIDE,                     // 65
+	EVT_OFFSET,                   // 66
+	EVT_RESIZE,                   // 67
+	EVT_ACTIVE,                   // 68
+	EVT_INACTIVE,                 // 69
+	EVT_MINIMIZE,                 // 70
+	EVT_MAXIMIZE,                 // 71
+	EVT_RESTORE,                  // 72
+	EVT_FOCUS,                    // 73
+	EVT_UNFOCUS,                  // 74
+	EVT_CLOSE_REQUEST,            // 75
+	EVT_DPI_CHANGE,               // 76
+	EVT_MOVE = 96,                // 96
+	EVT_DOWN,                     // 97
+	EVT_UP,                       // 98
+	EVT_ALT_DOWN,                 // 99
+	EVT_ALT_UP,                   // 100
+	EVT_AUX_DOWN,                 // 101
+	EVT_AUX_UP,                   // 102
+	EVT_CLICK,                    // 103
+	EVT_ENTER,                    // 104
+	EVT_LEAVE,                    // 105
+	EVT_SCROLL_LINE,              // 106
+	EVT_SCROLL_PAGE,              // 107
+	EVT_TOUCH_DOWN,               // 108
+	EVT_TOUCH_UP,                 // 109
+	EVT_TOUCH_MOVE,               // 110
+	EVT_TOUCH_CANCEL,             // 111
+	EVT_KEY = 128,                // 128
+	EVT_KEY_UP,                   // 129
+	EVT_NAMED_KEY,                // 130
+	EVT_NAMED_KEY_UP,             // 131
+	EVT_CHAR,                     // 132
+	EVT_CHANGE = 160,             // 160
+	EVT_SCROLL,                   // 161
+	EVT_MENU_SELECT,              // 162
+	EVT_MENU_OPEN,                // 163
+	EVT_MENU_CLOSE,               // 164
+	EVT_DROP_FILE,                // 165
+	EVT_DROP_TEXT,                // 166
+	EVT_SORT,                     // 167
+	EVT_MAX = 192
+};
+
+enum event_keys {
+	EVK_NONE,
+	EVK_PAGE_UP,
+	EVK_PAGE_DOWN,
+	EVK_END,
+	EVK_HOME,
+	EVK_LEFT,
+	EVK_UP,
+	EVK_RIGHT,
+	EVK_DOWN,
+	EVK_INSERT,
+	EVK_DELETE,
+	EVK_F1,
+	EVK_F2,
+	EVK_F3,
+	EVK_F4,
+	EVK_F5,
+	EVK_F6,
+	EVK_F7,
+	EVK_F8,
+	EVK_F9,
+	EVK_F10,
+	EVK_F11,
+	EVK_F12,
+	EVK_PASTE_START,
+	EVK_PASTE_END,
+	EVK_ESCAPE,
+	EVK_SHIFT,
+	EVK_CONTROL,
+	EVK_ALT,
+	EVK_PAUSE,
+	EVK_CAPITAL,
+	EVK_BACKTAB,
+	EVK_BACKSPACE,
+	EVK_BEGIN,
+	EVK_MAX
+};
+
+
+#endif // REB_EVTYPES_H
+
+//#include "reb-ext-handler.h"
+/***********************************************************************
+**
+**  REBOL [R3] Language Interpreter and Run-time Environment
+**
+**  Copyright 2012 REBOL Technologies
+**  Copyright 2012-2025 Rebol Open Source Contributors
+**  REBOL is a trademark of REBOL Technologies
+**
+**  Licensed under the Apache License, Version 2.0 (the "License");
+**  you may not use this file except in compliance with the License.
+**  You may obtain a copy of the License at
+**
+**  http://www.apache.org/licenses/LICENSE-2.0
+**
+**  Unless required by applicable law or agreed to in writing, software
+**  distributed under the License is distributed on an "AS IS" BASIS,
+**  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+**  See the License for the specific language governing permissions and
+**  limitations under the License.
+**
+************************************************************************
+**
+**  Summary: Defines function pointer types used by runtime extensions.
+**  Module:  reb-ext-handler.h
+**  Author:  Oldes
+**  Notes:
+**
+***********************************************************************/
+
+
+/***********************************************************************
+**  De/Compression runtime extension function pointer types.
+**  Used by the RL_Register_Compress_Method function to register
+**  compression methods from native extensions.
+***********************************************************************/
+typedef int (*COMPRESS_FUNC)(
+    const REBYTE *input,
+    REBLEN        in_len,
+	REBCNT        level,
+    REBSER      **output,
+	REBINT       *error
+);
+
+typedef int (*DECOMPRESS_FUNC)(
+    const REBYTE *input,
+	REBLEN        in_len,
+	REBLEN        out_len,
+    REBSER      **output,
+	REBINT       *error
+);
+
+
 
 // RXIARG has 16bytes and so there is room only for 15 args, because
 // the first RXIARG in the RXIFRM contains types of all used command args.
@@ -2471,6 +2893,12 @@ typedef struct Reb_All {
   RXC: REBOL eXtensions Callback flag
 
 */
+
+// RX_Init's `opts`: when RXI_OPT_LIB_SIZE is set, the upper 16 bits hold the
+// size of the host's function table (sizeof(RL_LIB) as the host sees it).
+// Hosts before this pass 0, so a missing flag means "size unknown".
+#define RXI_OPT_LIB_SIZE      0x0001
+#define RXI_LIB_SIZE(opts)    (((opts) & RXI_OPT_LIB_SIZE) ? ((u32)(opts) >> 16) : 0)
 
 // Value structure (for passing args to and from):
 // o: originaly (before 64bit) it was designed to fit to 8bytes
@@ -2500,8 +2928,9 @@ typedef union rxi_arg_val {
 	};
 	struct {
 		void *image;
-		int width:16;
-		int height:16;
+		REBCNT width:16;
+		REBCNT height:16;
+		REBCNT image_index;
 	};
 	struct {
 		union {
@@ -2510,7 +2939,7 @@ typedef union rxi_arg_val {
 		};
 		REBCNT type;      // Handle's name (symbol)
 		REBFLG flags:16;  // Handle_Flags
-		REBCNT index:16;  // Index into Reb_Handle_Spec value
+		REBCNT index:16;  // reserved (unused, always 0)
 	} handle;
 	struct {
 		// keeping the same layout how it was before (first byte is size)
@@ -2519,10 +2948,23 @@ typedef union rxi_arg_val {
 		REBYTE tuple_bytes[MAX_TUPLE];
 	};
 	struct {
-		REBSER *data;
-		REBSER *fields;
+		REBSER *series; // Rebol series where struct's data are stored
+		REBCNT offset;  // like series' index (used with nested structs)
+		REBCNT id;      // unique struct id counted as a hash of its specification
 	} structure;
-
+	struct {
+		REBSER *series;
+		REBCNT index;
+		REBCNT info;
+	} vector;
+	// An event is 16 bytes (12 on 32-bit) - it fits whole into the slot,
+	// which is why it needs no series and no spec id like struct/vector.
+	REBEVT event;
+	struct {
+		i64 time;   // nanoseconds, NO_TIME if none
+		i32 date;   // REBYMD bits
+	} datetime;
+	deci money;   // money! - 12 bytes, see sys-deci.h
 } RXIARG;
 
 // For direct access to arg array:
@@ -2544,6 +2986,32 @@ typedef int (*RXICAL)(int cmd, RXIFRM *args, REBCEC *ctx);
 
 #pragma pack()
 
+// Resolved description of a struct argument, filled by RL_Struct_Info().
+//
+// A struct value is only a view into a data series: the root struct and every
+// (nested) struct field share one data series and differ just in the spec and
+// the offset. So the size of THIS struct can never be derived from the data
+// series - it lives in the specification and must be looked up by the id.
+typedef struct rxi_struct_info {
+	REBYTE *data;   // first byte of THIS struct (root data + offset)
+	REBCNT  size;   // size of THIS struct, in bytes
+	REBCNT  count;  // number of fields
+	REBCNT  id;     // spec id (hash of the specification block)
+	REBCNT  flags;  // STRUCT_FLAG_MARK | STRUCT_FLAG_PROTECTED
+	REBSER *fields; // field list series: REBSTI header + REBSTF[count]
+} RXISTRU;
+
+// Field list of a resolved struct (the REBSTI header is skipped).
+#define RXI_STRUCT_FIELDS(i)    ((REBSTF *)BLK_HEAD((i)->fields) + 1)
+
+// TRUE when an extension may write raw bytes into the struct's data.
+// STRUCT_FLAG_MARK data holds real REBVALs which the GC walks, and
+// STRUCT_FLAG_PROTECTED forbids raw modification outright. Reading is
+// always allowed - this gates writes only.
+#define RXI_STRUCT_WRITABLE(i)  \
+	(((i)->flags & (STRUCT_FLAG_MARK | STRUCT_FLAG_PROTECTED)) == 0)
+
+
 // Access macros (indirect access via RXIFRM pointer):
 #define RXA_ARG(f,n)            ((f)->args[n])
 #define RXA_COUNT(f)            (RXA_ARG(f,0).bytes[0]) // number of args
@@ -2554,10 +3022,12 @@ typedef int (*RXICAL)(int cmd, RXIFRM *args, REBCEC *ctx);
 #define RXA_INT32(f,n)          (i32)(RXA_ARG(f,n).int64)
 #define RXA_UINT64(f,n)         (RXA_ARG(f,n).uint64)
 #define RXA_DEC64(f,n)          (RXA_ARG(f,n).dec64)
+#define RXA_MONEY(f,n)          (RXA_ARG(f,n).money)
 #define RXA_LOGIC(f,n)          (RXA_ARG(f,n).int32a)
 #define RXA_CHAR(f,n)           (RXA_ARG(f,n).int32a)
 #define RXA_TIME(f,n)           (RXA_ARG(f,n).int64)
-#define RXA_DATE(f,n)           (RXA_ARG(f,n).int32a)
+#define RXA_DATE(f,n)           (RXA_ARG(f,n).datetime.date)
+#define RXA_DATE_TIME(f,n)      (RXA_ARG(f,n).datetime.time)
 #define RXA_WORD(f,n)           (RXA_ARG(f,n).int32a)
 #define RXA_PAIR(f,n)           (RXA_ARG(f,n).pair)
 #define RXA_TUPLE(f,n)          (RXA_ARG(f,n).tuple_bytes)
@@ -2566,15 +3036,63 @@ typedef int (*RXICAL)(int cmd, RXIFRM *args, REBCEC *ctx);
 #define RXA_INDEX(f,n)          (RXA_ARG(f,n).index)
 #define RXA_OBJECT(f,n)         (RXA_ARG(f,n).addr)
 #define RXA_MODULE(f,n)         (RXA_ARG(f,n).addr)
+#define RXA_PORT(f,n)           (RXA_ARG(f,n).addr)
+#define RXA_ERROR(f,n)          ((REBSER *)RXA_ARG(f,n).addr)  // error! object frame (read with RL_Get_Field)
 #define RXA_HANDLE(f,n)         (RXA_ARG(f,n).handle.ptr)
 #define RXA_HANDLE_CONTEXT(f,n) (RXA_ARG(f,n).handle.hob)
 #define RXA_HANDLE_TYPE(f,n)    (RXA_ARG(f,n).handle.type)
 #define RXA_HANDLE_FLAGS(f,n)   (RXA_ARG(f,n).handle.flags)
-#define RXA_HANDLE_INDEX(f,n)   (RXA_ARG(f,n).handle.index)
 #define RXA_IMAGE(f,n)          (RXA_ARG(f,n).image)
 #define RXA_IMAGE_BITS(f,n)     ((REBYTE *)RL_SERIES((RXA_ARG(f,n).image), RXI_SER_DATA))
 #define RXA_IMAGE_WIDTH(f,n)    (RXA_ARG(f,n).width)
 #define RXA_IMAGE_HEIGHT(f,n)   (RXA_ARG(f,n).height)
+#define RXA_IMAGE_INDEX(f,n)    (RXA_ARG(f,n).image_index)
+// The pixel the value is AT, and how many pixels are left from there -
+// the counterparts of VAL_IMAGE_DATA and VAL_IMAGE_LEN.
+#define RXA_IMAGE_DATA(f,n)     (RXA_IMAGE_BITS(f,n) + (RXA_IMAGE_INDEX(f,n) * 4))
+#define RXA_IMAGE_LEN(f,n)      (((REBCNT)RXA_IMAGE_WIDTH(f,n) * (REBCNT)RXA_IMAGE_HEIGHT(f,n)) \
+                                 - RXA_IMAGE_INDEX(f,n))
+
+#define RXA_STRUCT_SER(f,n)     (RXA_ARG(f,n).structure.series)
+#define RXA_STRUCT_OFFSET(f,n)  (RXA_ARG(f,n).structure.offset)
+#define RXA_STRUCT_ID(f,n)      (RXA_ARG(f,n).structure.id)
+#define RXA_STRUCT_SPEC(f,n)    (RL_STRUCT_SPEC(RXA_STRUCT_ID(f,n)))
+// Resolve a struct argument in one lookup. Returns FALSE for an unknown spec
+// id or a view which does not fit into its data series - ALWAYS check it.
+#define RXA_STRUCT_INFO(f,n,i)  (RL_STRUCT_INFO(&RXA_ARG(f,n), (i), sizeof(RXISTRU)))
+
+#define RXA_VECTOR_SERIES(f,n)  (RXA_ARG(f,n).vector.series)
+#define RXA_VECTOR_INDEX(f,n)   (RXA_ARG(f,n).vector.index)
+#define RXA_VECTOR_INFO(f,n)    (RXA_ARG(f,n).vector.info)
+#define RXA_VECTOR_STRUCT_INFO(f,n,e,i)  (RL_VECTOR_STRUCT_INFO(&RXA_ARG(f,n), (e), (i), sizeof(RXISTRU)))
+#define RXA_MAKE_STRUCT_VECTOR(f,n,id,cols,rows)  (RL_MAKE_STRUCT_VECTOR(&RXA_ARG(f,n), (id), (cols), (rows)))
+
+// Events cross by value, so these just read and write the fields in place.
+// The union member holding a pointer (req/port/ser) is deliberately NOT
+// exposed here - see the EVM_HANDLE patch.
+#define RXA_EVENT(f,n)          (RXA_ARG(f,n).event)
+#define RXA_EVENT_TYPE(f,n)     (RXA_ARG(f,n).event.type)
+#define RXA_EVENT_FLAGS(f,n)    (RXA_ARG(f,n).event.flags)
+#define RXA_EVENT_WIN(f,n)      (RXA_ARG(f,n).event.win)
+#define RXA_EVENT_MODEL(f,n)    (RXA_ARG(f,n).event.model)
+#define RXA_EVENT_DATA(f,n)     (RXA_ARG(f,n).event.data)
+#define RXA_EVENT_X(f,n)        ((REBINT)(short)(RXA_EVENT_DATA(f,n) & 0xffff))
+#define RXA_EVENT_Y(f,n)        ((REBINT)(short)((RXA_EVENT_DATA(f,n) >> 16) & 0xffff))
+#define RXA_SET_EVENT_XY(f,n,x,y) (RXA_EVENT_DATA(f,n) = (((y) << 16) | ((x) & 0xffff)))
+
+// An extension-sourced event refers to one of the extension's own context
+// handles - a widget, a window, a drop-file payload. The handle keeps the
+// state; the event only says which one this happened to.
+#define RXA_EVENT_HANDLE(f,n)   (RXA_ARG(f,n).event.hob)
+#define RXA_SET_EVENT_HANDLE(f,n,h) \
+	(RXA_EVENT_MODEL(f,n) = EVM_HANDLE, RXA_EVENT_HANDLE(f,n) = (h))
+
+#define RXA_DATATYPE(f,n)   (RXA_ARG(f,n).int32a)  // RXT_ code of a datatype! argument
+#define RXA_TYPESET(f,n)    (RXA_ARG(f,n).uint64)  // set of RXT_ codes: bit n = code n
+
+// Types without an RXT code (functions...) share the RXT_UNSUPPORTED bit,
+// which converts back to all of them.
+#define RXI_TYPESET_HAS(bits, rxt)  ((((u64)(bits)) >> (rxt)) & 1)
 
 // Command function return values:
 enum rxi_return {
@@ -2586,8 +3104,9 @@ enum rxi_return {
 	RXR_VALUE,
 	RXR_BLOCK,
 	RXR_ERROR,
-	RXR_BAD_ARGS,
+	RXR_BAD_ARGS,     // raise script/invalid-arg with the message in slot 1 (like RXR_ERROR)
 	RXR_NO_COMMAND,
+	RXR_ERROR_VALUE,  // raise the error! in slot 1 (RXA_TYPE must be RXT_ERROR)
 };
 
 // Used with RXI_SERIES_INFO:
@@ -2599,12 +3118,53 @@ enum {
 	RXI_SER_LEFT,	// units free in series (past tail)
 };
 
+// Vector info. BITS, SIGNED and FLOAT describe numeric elements only;
+// for a vector of structs use RL_Vector_Struct_Info.
+#define RXI_VEC_TYPE_MASK   0x00000003
+#define RXI_VEC_SIGN_MASK   0x00000004
+#define RXI_VEC_FLOAT_MASK  0x00000008
+#define RXI_VEC_ROWS_SHIFT  8
+
+#define RXI_VECTOR_TYPE(info)   ((info) & 0x000000FF)
+#define RXI_VECTOR_BITS(info)   (8 << ((info) & RXI_VEC_TYPE_MASK))
+#define RXI_VECTOR_SIGNED(info) (((info) & RXI_VEC_SIGN_MASK) == 0)
+#define RXI_VECTOR_FLOAT(info)  (((info) & RXI_VEC_FLOAT_MASK) != 0)
+#define RXI_VECTOR_ROWS(info)   ((REBCNT)(info) >> RXI_VEC_ROWS_SHIFT)
+#define RXI_VECTOR_COLS(tail, info) \
+	(RXI_VECTOR_ROWS(info) ? ((REBCNT)(tail) / RXI_VECTOR_ROWS(info)) : 0)
+#define RXI_VECTOR_IS_STRUCT(info) (RXI_VECTOR_TYPE(info) == VTSTRUCT)
+
+// Rows and columns of a vector argument as Rebol's `shape` reports them
+// (Vector_Rows_For in t-vector.c): a view not at its head, or an empty one,
+// is a single row. The value's info keeps the series' rows, so that HEAD of
+// it is shaped again - read the shape through these, not RXI_VECTOR_ROWS.
+#define RXI_VECTOR_VIEW_ROWS(arg, tail) \
+	(((arg)->vector.index == 0 && (tail) > 0 && RXI_VECTOR_ROWS((arg)->vector.info) > 1) \
+		? RXI_VECTOR_ROWS((arg)->vector.info) : 1)
+#define RXI_VECTOR_VIEW_COLS(arg, tail) \
+	(((REBCNT)(tail) > (arg)->vector.index ? (REBCNT)(tail) - (arg)->vector.index : 0) \
+		/ RXI_VECTOR_VIEW_ROWS(arg, tail))
+
 // Error Codes (returned in result value from some API functions):
 enum {
 	RXE_NO_ERROR,
-	RXE_NO_WORD,	// the word cannot be found (e.g. in an object)
-	RXE_NOT_FUNC,	// the value is not a function (for callback)
-	RXE_BAD_ARGS,	// function arguments to not match
+	RXE_NO_WORD,    // the word cannot be found (e.g. in an object)
+	RXE_NOT_FUNC,   // the value is not a function (for callback)
+	RXE_BAD_ARGS,   // function arguments to not match
+	RXE_FAILED,     // the callback raised an error (see system/state/last-error)
+	RXE_THROWN,     // a THROW, BREAK, RETURN... escaped the callback
+	RXE_BAD_RESULT, // the callback returned a type extensions cannot receive
+};
+
+// Flags of RL_Form_Value (masks - combine them with |):
+enum {
+	RXF_MOLD   = 1 << 0,  // mold instead of form
+	RXF_APPEND = 1 << 1,  // append to dst instead of replacing its content
+};
+
+// Flags of RL_Map_Put and RL_Map_Get (masks):
+enum {
+	RXMF_CASE = 1 << 0,  // keys are compared case-sensitively (like put/case, select/case)
 };
 
 #define SET_EXT_ERROR(v,n) ((v)->int32a = (n))
@@ -2623,18 +3183,20 @@ enum {
 	RXC_ASYNC,		// async callback
 	RXC_QUEUED,		// pending in event queue
 	RXC_DONE,		// call completed, structs can be freed
+	RXC_ALLOC,		// callback was allocated and must be freed on done
 };
 
 
 #define AS_WORD(w) RL_MAP_WORD(b_cast(w)) // may be used to awoid warning casting from char* to REBYTE*
 
 
-// File: reb-args.h
+// File: reb-codec.h
 /***********************************************************************
 **
 **  REBOL [R3] Language Interpreter and Run-time Environment
 **
 **  Copyright 2012 REBOL Technologies
+**  Copyright 2021-2023 Rebol Open Source Developers
 **  REBOL is a trademark of REBOL Technologies
 **
 **  Licensed under the Apache License, Version 2.0 (the "License");
@@ -2651,82 +3213,105 @@ enum {
 **
 ************************************************************************
 **
-**  Summary: Program startup arguments
-**  Module:  reb-args.h
+**  Summary: REBOL Codec Definitions
+**  Module:  reb-codec.h
 **  Author:  Carl Sassenrath
 **  Notes:
-**     Arg struct is used by R3 lib, so must not be modified.
 **
 ***********************************************************************/
+#ifndef CODI_DEFINED
+#define CODI_DEFINED
 
-// REBOL startup option structure:
-typedef struct rebol_args {
-	REBCNT options;
-	REBCHR *script;
-	REBCHR *do_arg;
-	REBCHR *version;
-	REBCHR *debug;
-	REBCHR *import;
-	REBCHR *secure;
-	REBCHR *boot;
-	REBCHR *exe_path;
-	REBCHR *current_dir;
-	REBCHR *args;         // value for the --args option
-	REBCNT  argc;         // unprocessed argument count
-	REBCHR **argv;        // unprocessed arguments
-} REBARGS;
+//#include "reb-c.h"
 
-// REBOL arg option flags:
-// Must stay matched to system/catalog/boot-flags.
-enum arg_opts {
-	ROF_EXT,
-
-	ROF_SCRIPT,
-	ROF_ARGS,
-	ROF_DO,
-	ROF_IMPORT,
-	ROF_VERSION,
-	ROF_DEBUG,
-	ROF_SECURE,
-
-	ROF_HELP,
-	ROF_VERS,
-	ROF_QUIET,
-	ROF_VERBOSE,
-	ROF_SECURE_MIN,
-	ROF_SECURE_MAX,
-	ROF_TRACE,
-	ROF_HALT,
-	ROF_CGI,
-	ROF_BOOT,
-	ROF_NO_WINDOW,
-
-	ROF_IGNORE, // not an option
+// Codec image interface:
+//
+// If your codec routine returns CODI_IMAGE, it is expected that the
+// ->bits field contains a block of memory allocated with Make_Mem
+// of size (->w * ->h * 4).  This will be freed by the
+// REBNATIVE(do_codec) in n-system.c
+//
+// If your codec routine returns CODI_BINARY, it is
+// expected that the ->data field contains a block of memory
+// allocated with Make_Mem of size ->len.  This will be freed by
+// the REBNATIVE(do_codec) in n-system.c
+//
+// If your codec routine returns CODI_TEXT, it is
+// expected that the ->data field is 3rd input binary! argument in
+// the REBNATIVE(do_codec) in n-system.c
+// so the deallocation is left to GC
+//
+struct reb_codec_image {
+	int action;
+	int w;
+	int h;
+	u32 len;
+	union {
+		int alpha;
+		int type;  // used to provide info about prefered image type (codec)
+	};
+	unsigned char *data;
+	union {
+		unsigned int *bits;
+		void *other;
+	};
+	int error;
 };
 
-#define RO_EXT         (1<<ROF_EXT)
-#define RO_HELP        (1<<ROF_HELP)
-#define RO_IMPORT      (1<<ROF_IMPORT)
-#define RO_CGI         (1<<ROF_CGI)
-#define RO_ARGS        (1<<ROF_ARGS)
-#define RO_DO          (1<<ROF_DO)
-#define RO_DEBUG       (1<<ROF_DEBUG)
-#define RO_SECURE_MIN  (1<<ROF_SECURE_MIN)
-#define RO_SECURE_MAX  (1<<ROF_SECURE_MAX)
-#define RO_QUIET       (1<<ROF_QUIET)
-#define RO_SCRIPT      (1<<ROF_SCRIPT)
-#define RO_SECURE      (1<<ROF_SECURE)
-#define RO_TRACE       (1<<ROF_TRACE)
-#define RO_VERSION     (1<<ROF_VERSION)
-#define RO_VERS        (1<<ROF_VERS)
-#define RO_VERBOSE     (1<<ROF_VERBOSE)
-#define RO_HALT        (1<<ROF_HALT)
-#define RO_BOOT        (1<<ROF_BOOT)
-#define RO_NO_WINDOW   (1<<ROF_NO_WINDOW)
+typedef struct reb_codec_image REBCDI;
 
-#define RO_IGNORE      (1<<ROF_IGNORE)
+typedef int (*codo)(REBCDI *cdi);
 
-void Parse_Args(int argc, REBCHR **argv, REBARGS *rargs);
+// Media types:
+enum {
+	CODI_ERROR,
+	CODI_CHECK,				// error code is inverted result (IDENTIFY)
+	CODI_BINARY,
+	CODI_TEXT,
+	CODI_IMAGE,
+	CODI_SOUND,
+	CODI_BLOCK,
+	CODI_STRING,			// result is in codi->other as a series (no need to copy).
+};
+
+// Codec commands:
+enum {
+	CODI_IDENTIFY,
+	CODI_DECODE,
+	CODI_ENCODE,
+};
+
+// Codec errors:
+enum {
+	CODI_ERR_NA = 1,		// Feature not available
+	CODI_ERR_NO_ACTION,		// Requested action unknown
+	CODI_ERR_ENCODING,		// Encoding method not supported
+	CODI_ERR_SIGNATURE,		// Header signature is not correct
+	CODI_ERR_BIT_LEN,		// Bit length is not supported
+	CODI_ERR_BAD_TABLE,		// Image tables are wrong
+	CODI_ERR_BAD_DATA,		// Generic
+};
+
+enum {
+	CODI_IMG_PNG,           // Portable Network Graphics
+	CODI_IMG_JPEG,          // Joint Photographic Experts Group
+	CODI_IMG_GIF,           // Graphics Interchange Format
+	CODI_IMG_DDS,           // DirectDraw Surface
+	CODI_IMG_DNG,           // Digital Negative
+	CODI_IMG_BMP,           // Device independent bitmap
+	CODI_IMG_ICO,
+	CODI_IMG_TIFF,          // Tagged Image File Format
+	CODI_IMG_JXR,           // Windows Digital Photo (JpegXR)
+	CODI_IMG_HEIF,          // High Efficiency Image Format
+	CODI_IMG_WEBP,          //
+	CODI_IMG_JP2,           // JPEG 2000 (JP2)
+};
+
+//#ifndef WINCODEC_ERR_COMPONENTNOTFOUND
+//#define WINCODEC_ERR_COMPONENTNOTFOUND  0x88982F50
+//#endif
+
+#endif
 
 
 // File: reb-device.h
@@ -2735,7 +3320,7 @@ void Parse_Args(int argc, REBCHR **argv, REBARGS *rargs);
 **  REBOL [R3] Language Interpreter and Run-time Environment
 **
 **  Copyright 2012 REBOL Technologies
-**  Copyright 2013-2023 Rebol Open Source Developers
+**  Copyright 2013-2025 Rebol Open Source Developers
 **  REBOL is a trademark of REBOL Technologies
 **
 **  Licensed under the Apache License, Version 2.0 (the "License");
@@ -2779,8 +3364,9 @@ enum {
 	RDI_CRYPT,
 	RDI_SERIAL,
 	RDI_AUDIO,
-	RDI_MAX,
-	RDI_LIMIT = 32
+	RDI_MAX,		// number of built-in devices
+	RDI_LIMIT = 32	// size of the device table; RDI_MAX..RDI_LIMIT-1
+					// are assigned at run time by RL_Register_Device
 };
 
 
@@ -2816,6 +3402,7 @@ enum {
 #define DR_PEND   1	// request is still pending
 #define DR_DONE   0	// request is complete w/o errors
 #define DR_ERROR -1	// request had an error
+#define DR_IGNORE -2 // unrecognized escape sequence
 
 // REBOL Device Flags and Options (bitnums):
 enum {
@@ -2825,6 +3412,7 @@ enum {
 	// Options:
 	RDO_MUST_INIT = 16,	// Do not allow auto init (manual init required)
 	RDO_AUTO_POLL,	// Poll device, even if no requests (e.g. interrupts)
+	RDO_POLL_EVAL,	// Poll device also during evaluation; its RDC_POLL must only queue (never evaluate)
 };
 
 // REBOL Request Flags (bitnums):
@@ -2848,9 +3436,18 @@ enum {
 	RDE_NO_INIT,	// device has not been inited
 };
 
+// Device registration results (OS_Register_Device / RL_Register_Device).
+// A non-negative result is the assigned device id.
+enum {
+	RDR_TABLE_FULL   = -1,	// no free slot in the device table
+	RDR_BAD_DEVICE   = -2,	// device structure is not usable
+	RDR_BAD_REBDEV   = -3,	// caller built against a different REBDEV layout
+};
+
 enum {
 	RDM_NULL,		// Null device
-	RDM_READ_LINE,
+	RDM_READ_LINE,	// Read line mode
+	RDM_CGI
 };
 
 // Serial Parity
@@ -2866,6 +3463,12 @@ enum {
 	SERIAL_FLOW_CONTROL_HARDWARE,
 	SERIAL_FLOW_CONTROL_SOFTWARE
 };
+
+typedef struct {
+	REBU32 uchar;
+	REBU16 virtu;
+	REBU16 flags;
+} REBKEY;
 
 
 #pragma pack(4)
@@ -2887,15 +3490,23 @@ struct rebol_device {
 	u32 date;				// year, month, day, hour
 	DEVICE_CMD_FUNC *commands;	// command dispatch table
 	u32 max_command;		// keep commands in bounds
-	REBREQ *pending;		// pending requests
 	u32 flags;				// state: open, signal
+	REBREQ *pending;		// pending requests
 	i32 req_size;			// size of request struct
 };
-
-// Inializer (keep ordered same as above)
-#define DEFINE_DEV(w,t,v,c,m,s) REBDEV w = {t, v, 0, c, m, 0, 0, s}
+#define DEFINE_DEV(w,t,v,c,m,s) REBDEV w = { \
+	.title = t, \
+	.version = v, \
+	.date = 0, \
+	.commands = c, \
+	.max_command = m, \
+	.flags = 0, \
+	.pending = 0, \
+	.req_size = s \
+}
 
 // Request structure:		// Allowed to be extended by some devices
+// NOTE: when size of this struct is modified, reflect it in the make-reb-lib.reb file! (CHECK_STRUCT_ALIGN)
 struct rebol_devreq {
 	u32 clen;				// size of extended structure
 
@@ -2916,12 +3527,16 @@ struct rebol_devreq {
 	u16  flags;				// request flags
 	u16  state;				// device process flags
 	i32  timeout;			// request timeout
+#if defined(__LP64__) || defined(__LLP64__)
+	i32 _pad;
+#endif
 //	int (*prewake)(void *);	// callback before awake
 
 	// Common fields:
 	union {
 		REBYTE *data;		// data to transfer
 		REBREQ *sock;		// temp link to related socket
+		const REBYTE *cdata;
 	};
 	u32  length;			// length to transfer
 	u32  actual;			// length actually transferred
@@ -2932,7 +3547,9 @@ struct rebol_devreq {
 			REBCHR *path;			// file string (in OS local format)
 			i64  size;				// file size
 			i64  index;				// file index position
-			I64  time;				// file modification time (struct)
+			I64  modified_time;     // file modification time (struct)
+			I64  accessed_time;     // file access time (struct)
+			I64  created_time;      // file creartion time (struct)
 		} file;
 		struct {
 			u32  local_ip;			// local address used
@@ -2946,6 +3563,7 @@ struct rebol_devreq {
 			u32  buffer_cols;
 			u32  window_rows;
 			u32  window_cols;
+			i32  length;            // number of bytes already available to read (from stdio) 
 		} console;
 		struct {
 			u32 device_in;  // requested device ID (1-based; 0 = none)
@@ -2973,6 +3591,8 @@ struct rebol_devreq {
 			u8	flow_control;		// hardware or software
 		} serial;
 
+		REBKEY key;
+
 	};
 };
 #pragma pack()
@@ -2991,6 +3611,7 @@ struct rebol_devreq {
 **  REBOL [R3] Language Interpreter and Run-time Environment
 **
 **  Copyright 2012 REBOL Technologies
+**  Copyright 2012-2026 Rebol Open Source Developers
 **  REBOL is a trademark of REBOL Technologies
 **
 **  Licensed under the Apache License, Version 2.0 (the "License");
@@ -3024,7 +3645,8 @@ enum {
 	RFM_READONLY,
 	RFM_TRUNCATE,
 	RFM_RESEEK,			// file index has moved, reseek
-	RFM_NAME_MEM,		// converted name allocated in mem
+	RFM_LOCK,			// lock the file (exclusive when writing, shared when read-only)
+//	RFM_NAME_MEM,		// converted name allocated in mem
 	RFM_DIR = 16,
 	RFM_DRIVES,         // used only on Windows to get logical drives letters (read %/)
 	RFM_PATTERN,        // used only on Posix for reading wildcard patterns (read %*.txt)
@@ -3041,10 +3663,11 @@ enum {
 	RFE_BAD_READ,		// Read failed (general)
 	RFE_BAD_WRITE,		// Write failed (general)
 	RFE_DISK_FULL,		// No space on target volume
+	RFE_RESIZE_SERIES,  // Used on Posix to report, that the target series must be resized
+	RFE_LOCKED,			// File is locked by another open port or process
 };
 
 #define MAX_FILE_NAME 1022
-
 
 // File: reb-filereq.h
 /***********************************************************************
@@ -3099,121 +3722,12 @@ enum {
 
 
 
-// File: reb-evtypes.h
-/***********************************************************************
-**
-**  REBOL [R3] Language Interpreter and Run-time Environment
-**  Copyright 2012 REBOL Technologies
-**  Copyright 2012-2021 Rebol Open Source Contributors
-**  REBOL is a trademark of REBOL Technologies
-**  Licensed under the Apache License, Version 2.0
-**  This is a code-generated file.
-**
-************************************************************************
-**
-**  Title: Event Types
-**  Build: 3.14.1
-**  Date:  26-Sep-2023
-**  File:  reb-evtypes.h
-**
-**  AUTO-GENERATED FILE - Do not modify. (From: make-boot.reb)
-**
-***********************************************************************/
-
-
-enum event_types {
-	EVT_IGNORE,
-	EVT_INTERRUPT,
-	EVT_DEVICE,
-	EVT_CALLBACK,
-	EVT_CUSTOM,
-	EVT_ERROR,
-	EVT_INIT,
-	EVT_OPEN,
-	EVT_CLOSE,
-	EVT_CONNECT,
-	EVT_ACCEPT,
-	EVT_READ,
-	EVT_WRITE,
-	EVT_WROTE,
-	EVT_LOOKUP,
-	EVT_READY,
-	EVT_DONE,
-	EVT_TIME,
-	EVT_SHOW,
-	EVT_HIDE,
-	EVT_OFFSET,
-	EVT_RESIZE,
-	EVT_ACTIVE,
-	EVT_INACTIVE,
-	EVT_MINIMIZE,
-	EVT_MAXIMIZE,
-	EVT_RESTORE,
-	EVT_MOVE,
-	EVT_DOWN,
-	EVT_UP,
-	EVT_ALT_DOWN,
-	EVT_ALT_UP,
-	EVT_AUX_DOWN,
-	EVT_AUX_UP,
-	EVT_KEY,
-	EVT_KEY_UP,
-	EVT_SCROLL_LINE,
-	EVT_SCROLL_PAGE,
-	EVT_DROP_FILE,
-	EVT_CLICK,
-	EVT_CHANGE,
-	EVT_FOCUS,
-	EVT_UNFOCUS,
-	EVT_SCROLL,
-	EVT_CONTROL,
-	EVT_CONTROL_UP,
-	EVT_MAX
-};
-
-enum event_keys {
-	EVK_NONE,
-	EVK_PAGE_UP,
-	EVK_PAGE_DOWN,
-	EVK_END,
-	EVK_HOME,
-	EVK_LEFT,
-	EVK_UP,
-	EVK_RIGHT,
-	EVK_DOWN,
-	EVK_INSERT,
-	EVK_DELETE,
-	EVK_F1,
-	EVK_F2,
-	EVK_F3,
-	EVK_F4,
-	EVK_F5,
-	EVK_F6,
-	EVK_F7,
-	EVK_F8,
-	EVK_F9,
-	EVK_F10,
-	EVK_F11,
-	EVK_F12,
-	EVK_PASTE_START,
-	EVK_PASTE_END,
-	EVK_ESCAPE,
-	EVK_SHIFT,
-	EVK_CONTROL,
-	EVK_ALT,
-	EVK_PAUSE,
-	EVK_CAPITAL,
-	EVK_MAX
-};
-
-
-
 // File: reb-lib.h
 /***********************************************************************
 **
 **  REBOL [R3] Language Interpreter and Run-time Environment
 **  Copyright 2012 REBOL Technologies
-**  Copyright 2012-2021 Rebol Open Source Contributors
+**  Copyright 2012-2025 Rebol Open Source Contributors
 **  REBOL is a trademark of REBOL Technologies
 **  Licensed under the Apache License, Version 2.0
 **  This is a code-generated file.
@@ -3221,8 +3735,8 @@ enum event_keys {
 ************************************************************************
 **
 **  Title: REBOL Host and Extension API
-**  Build: 3.14.1
-**  Date:  26-Sep-2023
+**  Build: 3.22.22
+**  Date:  12-Dec-2026
 **  File:  reb-lib.reb
 **
 **  AUTO-GENERATED FILE - Do not modify. (From: make-reb-lib.reb)
@@ -3233,22 +3747,33 @@ enum event_keys {
 // These constants are created by the release system and can be used to check
 // for compatiblity with the reb-lib DLL (using RL_Version.)
 #define RL_VER 3
-#define RL_REV 14
-#define RL_UPD 1
+#define RL_REV 22
+#define RL_UPD 22
+
+// Bumped ONLY when an existing RL_API function's signature/semantics
+// change in a way that breaks old extension binaries calling it - i.e.
+// exactly the cases the "append new functions at the end, never modify
+// existing ones" convention (see a-lib.c header) is meant to avoid.
+// Extensions compiled against ABI N remain loadable by any host whose
+// RL_MIN_SUPPORTED_ABI <= N <= RL_ABI_VERSION.
+#define RL_ABI_VERSION        1   // bump only on a break like this one
+#define RL_MIN_SUPPORTED_ABI  1   // floor; raise only when dropping support for an old break-era
 
 // Compatiblity with the lib requires that structs are aligned using the same
 // method. This is concrete, not abstract. The macro below uses struct
 // sizes to inform the developer that something is wrong.
 #if defined(__LP64__) || defined(__LLP64__)
-#define CHECK_STRUCT_ALIGN (sizeof(REBREQ) == 100 && sizeof(REBEVT) == 16)
+#define CHECK_STRUCT_ALIGN (sizeof(REBREQ) == 120 && sizeof(REBEVT) == 16 \
+                         && sizeof(RXIARG) == 16 && sizeof(REBHOB) == 24)
 #else
-#define CHECK_STRUCT_ALIGN (sizeof(REBREQ) == 80 && sizeof(REBEVT) == 12)
+#define CHECK_STRUCT_ALIGN (sizeof(REBREQ) == 96  && sizeof(REBEVT) == 12 \
+                         && sizeof(RXIARG) == 16 && sizeof(REBHOB) == 16)
 #endif
 
 // Function entry points for reb-lib (used for MACROS below):
 typedef struct rebol_ext_api {
 	void (*version)(REBYTE vers[]);
-	int (*init)(REBARGS *rargs, void *lib);
+	REBARGS* (*init)(int argc, char **argv);
 	void (*dispose)(void);
 	int (*start)(REBYTE *bin, REBINT len, REBCNT flags);
 	void (*reset)(void);
@@ -3258,7 +3783,7 @@ typedef struct rebol_ext_api {
 	int (*do_binary)(REBYTE *bin, REBINT length, REBCNT flags, REBCNT key, RXIARG *result);
 	int (*do_block)(REBSER *blk, REBCNT flags, RXIARG *result);
 	void (*do_commands)(REBSER *blk, REBCNT flags, REBCEC *context);
-	void (*print)(REBYTE *fmt, ...);
+	void (*print)(const REBYTE *fmt, ...);
 	void (*print_tos)(REBCNT flags, REBYTE *marker);
 	int (*event)(REBEVT *evt);
 	int (*update_event)(REBEVT *evt);
@@ -3266,7 +3791,7 @@ typedef struct rebol_ext_api {
 	void (*expand_series)(REBSER *series, REBCNT index, REBCNT delta);
 	void *(*make_string)(u32 size, int unicode);
 	void *(*make_image)(u32 width, u32 height);
-	void *(*make_vector)(REBINT type, REBINT sign, REBINT dims, REBINT bits, REBINT size);
+	int (*make_vector)(RXIARG *out, REBCNT type, REBINT cols, REBINT rows);
 	void (*protect_gc)(REBSER *series, u32 flags);
 	int (*get_string)(REBSER *series, u32 index, void **str, REBOOL needs_wide);
 	int (*get_utf8_string)(REBSER *series, u32 index, void **str);
@@ -3275,7 +3800,7 @@ typedef struct rebol_ext_api {
 	REBYTE *(*word_string)(u32 word);
 	u32 (*find_word)(u32 *words, u32 word);
 	REBUPT (*series)(REBSER *series, REBCNT what);
-	int (*get_char)(REBSER *series, u32 index);
+	REBU32 (*get_char)(REBSER *series, u32 index, u32 *next);
 	u32 (*set_char)(REBSER *series, u32 index, u32 chr);
 	int (*get_value_resolved)(REBSER *series, u32 index, RXIARG *result);
 	int (*get_value)(REBSER *series, u32 index, RXIARG *result);
@@ -3287,29 +3812,70 @@ typedef struct rebol_ext_api {
 	REBCNT (*encode_utf8)(REBYTE *dst, REBINT max, void *src, REBCNT *len, REBFLG uni, REBFLG opts);
 	REBSER* (*encode_utf8_string)(void *src, REBCNT len, REBFLG uni, REBFLG opts);
 	REBSER* (*decode_utf_string)(REBYTE *src, REBCNT len, REBINT utf, REBFLG ccr, REBFLG uni);
-	REBCNT (*register_handle)(REBYTE *name, REBCNT size, void* free_func);
+	REBCNT (*register_handle)(const REBYTE *name, REBCNT size, void* free_func);
 	REBHOB* (*make_handle_context)(REBCNT sym);
 	void (*free_handle_context)(REBHOB *hob);
 	REBCNT (*decode_utf8_char)(const REBYTE *str, REBCNT *len);
-	REBCNT (*register_handle_spec)(REBYTE *name, REBHSP *spec);
+	REBCNT (*register_handle_spec)(const REBYTE *name, REBHSP *spec, u32 spec_size);
 	REBSER* (*to_local_path)(RXIARG *file, REBFLG full, REBFLG utf8);
 	REBSER* (*to_rebol_path)(void *src, REBCNT len, REBINT uni);
+	REBSER* (*struct_spec)(REBCNT id);
+	REBCNT (*encode_utf8_char)(REBYTE *dst, REBU32 chr);
+	void* (*mem_alloc)(void *opaque, size_t size);
+	void (*mem_free)(void* opaque, void* address);
+	int (*register_compress_method)(const REBYTE* name, COMPRESS_FUNC encoder, DECOMPRESS_FUNC decoder);
+	REBFLG (*struct_info)(RXIARG *arg, RXISTRU *out, u32 out_size);
+	REBFLG (*make_struct)(RXIARG *out, REBCNT id, RXISTRU *info, u32 info_size);
+	void* (*alloc)(size_t size);
+	void (*free)(void *mem, size_t size);
+	int (*register_device)(REBDEV *dev, u32 dev_size);
+	REBREQ *(*port_state)(REBSER *port, REBCNT device);
+	int (*do_device)(REBREQ *req, REBCNT command);
+	REBINT (*form_value)(REBSER *dst, RXIARG val, REBCNT type, REBCNT limit, REBCNT flags);
+	REBFLG (*vector_struct_info)(RXIARG *vec, REBCNT n, RXISTRU *out, u32 out_size);
+	int (*make_struct_vector)(RXIARG *out, REBCNT id, REBINT cols, REBINT rows);
+	double (*money_to_decimal)(RXIARG *arg);
+	void (*decimal_to_money)(RXIARG *out, double d);
+	REBFLG (*make_error)(RXIARG *out, const REBYTE *type, const REBYTE *id, RXIARG *args);
+	REBCNT (*register_checksum)(const REBYTE *name, REBCSP *spec, u32 spec_size);
+	REBCNT (*register_cipher)(const REBYTE *name, REBCIS *spec, u32 spec_size);
+	int (*random_bytes)(void *ctx, REBYTE *dest, size_t length);
+	REBSER *(*make_map)(u32 size);
+	int (*map_put)(REBSER *map, RXIARG key, int key_type, RXIARG val, int val_type, u32 flags);
+	int (*map_get)(REBSER *map, RXIARG key, int key_type, RXIARG *result, u32 flags);
+	u32 (*word_canon)(u32 word);
+	u32 (*get_word_sym)(REBSER *series, u32 index);
+	u32 (*get_field_sym)(REBSER *obj, u32 index);
 } RL_LIB;
+
+#ifndef API_EXPORT
+# define RL_API API_EXPORT
+# ifdef TO_WINDOWS
+#  define API_EXPORT __declspec(dllexport)
+# else
+#  define API_EXPORT __attribute__((visibility("default")))
+# endif
+#endif
 
 // Extension entry point functions:
 #ifdef TO_WINDOWS
 #ifdef __cplusplus
-#define RXIEXT extern "C" __declspec(dllexport)
+#define RXIEXT extern "C" API_EXPORT
 #else
-#define RXIEXT __declspec(dllexport)
+#define RXIEXT API_EXPORT
 #endif
 #else
-#define RXIEXT extern
+#define RXIEXT extern API_EXPORT
 #endif
 
 RXIEXT const char *RX_Init(int opts, RL_LIB *lib);
+// Called once when the interpreter is disposed, after all handles of the
+// extension were freed and after the interpreter's memory is gone: release
+// only your own (native) resources, do not use the RL_ API. Then the library
+// is closed. The return value is ignored.
 RXIEXT int RX_Quit(int opts);
 RXIEXT int RX_Call(int cmd, RXIFRM *frm, void *data);
+RXIEXT int RX_Abi(void);
 
 // The macros below will require this base pointer:
 extern RL_LIB *RL;  // is passed to the RX_Init() function
@@ -3335,7 +3901,7 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 
 #define RL_INIT(a,b)                RL->init(a,b)
 /*
-**	int RL_Init(REBARGS *rargs, void *lib)
+**	REBARGS* RL_Init(int argc, char **argv)
 **
 **	Initialize the REBOL interpreter.
 **
@@ -3392,14 +3958,15 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 /*
 **	void RL_Reset(void)
 **
-**	Reset REBOL (not implemented)
+**	Does nothing (kept for the function table).
 **
 **	Returns:
 **		nothing
 **	Arguments:
 **		none
 **	Notes:
-**		Intended to reset the REBOL interpreter.
+**		It used to reset the data stack - fatal when called from an
+**		extension, while its command is running.
 **
 */
 
@@ -3450,12 +4017,21 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **	Load a string and evaluate the resulting block.
 **
 **	Returns:
-**		The datatype of the result.
+**		The datatype of the result (RXT_UNSUPPORTED for a type extensions
+**		cannot receive); -RXT_ERROR when the load or the evaluation raised
+**		an error (result then holds the error!, which is also stored in
+**		system/state/last-error).
 **	Arguments:
 **		text - A null terminated UTF-8 (or ASCII) string to transcode
 **			into a block and evaluate.
 **		flags - set to zero for now
-**		result - value returned from evaluation.
+**		result - value returned from evaluation (may be NULL)
+**	Notes:
+**		Called from a command or a callback, an error never unwinds
+**		through the caller's C code, and the caller's TRY still works
+**		afterwards. HALT and QUIT still stop the evaluation as usual.
+**		At the top level (the host's console) it is the handler of
+**		HALT and QUIT itself.
 **
 */
 
@@ -3483,17 +4059,20 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 /*
 **	int RL_Do_Block(REBSER *blk, REBCNT flags, RXIARG *result)
 **
-**	Evaluate a block. (not implemented)
+**	Evaluate a block (from its head).
 **
 **	Returns:
-**		The datatype of the result or zero if error in the encoding.
+**		The datatype of the result; -RXT_ERROR when the evaluation raised
+**		an error or a throw escaped it (result then holds the error!,
+**		which is also stored in system/state/last-error); 0 when blk is
+**		not a block.
 **	Arguments:
 **		blk - A pointer to the block series
 **		flags - set to zero for now
-**		result - value returned from evaluation
+**		result - value returned from evaluation (may be NULL)
 **	Notes:
-**		Not implemented. Contact Carl on R3 Chat if you think you
-**		could use it for something.
+**		An error never unwinds through the caller's C code. HALT and QUIT
+**		still stop the evaluation as usual.
 **
 */
 
@@ -3519,7 +4098,7 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 
 #define RL_PRINT(a,...)             RL->print(a,__VA_ARGS__)
 /*
-**	void RL_Print(REBYTE *fmt, ...)
+**	void RL_Print(const REBYTE *fmt, ...)
 **
 **	Low level print of formatted data to the console.
 **
@@ -3666,24 +4245,37 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **		no references to them from REBOL code (C code does nothing.)
 */
 
-#define RL_MAKE_VECTOR(a,b,c,d,e)   RL->make_vector(a,b,c,d,e)
+#define RL_MAKE_VECTOR(a,b,c,d)     RL->make_vector(a,b,c,d)
 /*
-**	void *RL_Make_Vector(REBINT type, REBINT sign, REBINT dims, REBINT bits, REBINT size)
+**	int RL_Make_Vector(RXIARG *out, REBCNT type, REBINT cols, REBINT rows)
 **
-**	Allocate a new vector of the given attributes.
+**	Allocate a new vector series with the given element type and shape.
 **
 **	Returns:
-**		A pointer to a vector series or zero.
+**		1 on success, 0 on failure. On failure `out` is left untouched.
+**		Fails if `type` is not a valid element type, if `cols` is
+**		negative, if `rows` is less than 1 or too large to encode, or
+**		if the total element count cannot be allocated.
 **	Arguments:
-**		type: the datatype
-**		sign: signed or unsigned
-**		dims: number of dimensions
-**		bits: number of bits per unit (8, 16, 32, 64)
-**		size: number of values
+**		out:  RXIARG to receive the vector (series, index and info)
+**		type: element type, one of VTSI08..VTUI64, VTSF32 or VTSF64
+**		cols: number of columns (0 makes an empty vector)
+**		rows: number of rows; 1 for an unshaped (plain) vector
 **	Notes:
-**		Allocated with REBOL's internal memory manager.
-**		Vectors are automatically garbage collected if there are
-**		no references to them from REBOL code (C code does nothing.)
+**		Contents are zero-filled. The element type and row count are
+**		encoded together in `out->vector.info`; use the RXI_VECTOR_*
+**		macros (reb-ext.h) rather than unpacking it by hand.
+**		The VT* numbering is part of the extension ABI and must not
+**		be reordered.
+**
+**		A vector with more than one row is length-locked, matching
+**		vectors shaped from Rebol: rows travel with the value while the
+**		buffer length is shared, so APPEND/INSERT/CLEAR on it will error.
+**
+**		Allocated with REBOL's internal memory manager and garbage
+**		collected once no REBOL value references it. Until the returned
+**		RXIARG reaches REBOL, nothing references the series -- do not
+**		call other RL_ functions that may allocate in between.
 */
 
 #define RL_PROTECT_GC(a,b)          RL->protect_gc(a,b)
@@ -3711,21 +4303,24 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 /*
 **	int RL_Get_String(REBSER *series, u32 index, void **str, REBOOL needs_wide)
 **
-**	Obtain a pointer into a string (bytes or unicode).
+**	Obtain a pointer into a string, as UTF-8 bytes or as wide (UTF-16) units.
 **
 **	Returns:
-**		The length and type of string. When len > 0, string is unicode.
-**		When len < 0, string is bytes.
+**		The length and kind of the string: len < 0 means -len UTF-8 bytes,
+**		len > 0 means len 16-bit units (REBUNI).
 **  Arguments:
 **		series - string series pointer
-**		index - index from beginning (zero-based)
-**		str   - pointer to first character
-**		needs_wide - unicode string is required, converts if needed
+**		index - index from beginning (zero-based, in bytes for UTF-8)
+**		str   - receives a pointer to the first byte or unit
+**		needs_wide - a wide string is required
 **	Notes:
-**		If the len is less than zero, then the string is optimized to
-**		codepoints (chars) 255 or less for ASCII and LATIN-1 charsets.
-**		Strings are allowed to move in memory. Therefore, you will want
-**		to make a copy of the string if needed.
+**		Strings are UTF-8, and without needs_wide the pointer is into the
+**		series itself. With needs_wide it points into a temporary UTF-16
+**		copy (terminated, in native byte order; characters past U+FFFF are
+**		surrogate pairs), which is not referenced by anything and lives only
+**		until the next garbage collection. The caller's series is never
+**		changed. Strings are allowed to move in memory, so copy the data if
+**		it is needed later.
 */
 
 #define RL_GET_UTF8_STRING(a,b,c)   RL->get_utf8_string(a,b,c)
@@ -3743,6 +4338,10 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **	Notes:
 **		Strings are allowed to move in memory. Therefore, you will want
 **		to make a copy of the string if needed.
+**
+**	All strings are UTF-8, so the pointer is into the series itself; only
+**	a (temporary) wide series is converted, into a copy which lives until
+**	the next garbage collection.
 */
 
 #define RL_MAP_WORD(a)              RL->map_word(a)
@@ -3791,8 +4390,9 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **	Notes:
 **		The result is a null terminated copy of the name for your own use.
 **		The string is always UTF-8 encoded (chars > 127 are encoded.)
-**		In this API, word identifiers are always canonical. Therefore,
-**		the returned string may have different spelling/casing than expected.
+**		Word ids received from Rebol are canonical, so their string may
+**		have a different spelling/casing than in the data; the exact
+**		spelling's id comes from RL_Get_Word_Sym or RL_Get_Field_Sym.
 **		The string is allocated with OS_MAKE and you can OS_FREE it any time.
 */
 
@@ -3826,37 +4426,39 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **		Invalid what arg nums will return zero.
 */
 
-#define RL_GET_CHAR(a,b)            RL->get_char(a,b)
+#define RL_GET_CHAR(a,b,c)          RL->get_char(a,b,c)
 /*
-**	int RL_Get_Char(REBSER *series, u32 index)
+**	REBU32 RL_Get_Char(REBSER *series, u32 index, u32 *next)
 **
-**	Get a character from byte or unicode string.
+**	Get a character from a string.
 **
 **	Returns:
-**		A Unicode character point from string. If index is
-**		at or past the tail, a -1 is returned.
+**		The Unicode code point at index, or -1 (NOT_FOUND) when index is
+**		at or past the tail, or inside a character.
 **	Arguments:
 **		series - string series pointer
-**		index - zero based index of character
+**		index - zero based byte index of the character (UTF-8)
+**		next  - receives the index of the following character (may be NULL)
 **	Notes:
-**		This function works for byte and unicoded strings.
-**		The maximum size of a Unicode char is determined by
-**		R3 build options. The default is 16 bits.
+**		Invalid UTF-8 is returned as U+FFFD. A (temporary) wide series is
+**		indexed by units.
 */
 
 #define RL_SET_CHAR(a,b,c)          RL->set_char(a,b,c)
 /*
 **	u32 RL_Set_Char(REBSER *series, u32 index, u32 chr)
 **
-**	Set a character into a byte or unicode string.
+**	Store a character into a string.
 **
 **	Returns:
-**		The index passed as an argument.
+**		The byte index after the stored character, or -1 (NOT_FOUND) when
+**		refused: index inside a character, chr not a valid code point, a
+**		protected series, or a size change of a fixed-size series.
 **	Arguments:
-**		series - string series pointer
-**		index - where to store the character. If past the tail,
-**			the string will be auto-expanded by one and the char
-**			will be appended.
+**		series - string series pointer (UTF-8)
+**		index - zero based byte index of the character to replace; at or
+**			past the tail, the character is appended
+**		chr   - the Unicode code point
 */
 
 #define RL_GET_VALUE_RESOLVED(a,b,c) RL->get_value_resolved(a,b,c)
@@ -3867,6 +4469,7 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **
 **	Returns:
 **		Datatype of value or zero if index is past tail.
+**		(RXT_UNSUPPORTED for a type extensions cannot receive)
 **	Arguments:
 **		series - block series pointer
 **		index - index of the value in the block (zero based)
@@ -3880,7 +4483,7 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **	Get a value from a block.
 **
 **	Returns:
-**		Datatype of value or zero if index is past tail.
+**		Datatype of value (RXT_UNSUPPORTED for a type extensions cannot receive), or zero if index is past tail.
 **	Arguments:
 **		series - block series pointer
 **		index - index of the value in the block (zero based)
@@ -3894,12 +4497,18 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **	Set a value in a block.
 **
 **	Returns:
-**		TRUE if index past end and value was appended to tail of block.
+**		TRUE if index past end and value was appended to tail of block,
+**		FALSE if an existing value was replaced,
+**		-1 if refused: a protected series, an append to a fixed-size one,
+**		a map's key or a value of a removed key (only values of existing
+**		keys may be set in a map), or an invalid value.
 **	Arguments:
 **		series - block series pointer
 **		index - index of the value in the block (zero based)
 **		val  - new value for field
 **		type - datatype of value
+**	Notes:
+**		A map's series also holds removed entries (with a none value).
 */
 
 #define RL_WORDS_OF_OBJECT(a)       RL->words_of_object(a)
@@ -3913,7 +4522,7 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **	Arguments:
 **		obj  - object pointer (e.g. from RXA_OBJECT)
 **	Notes:
-**		Returns a word array similar to MAP_WORDS().
+**		Returns a word array similar to MAP_WORDS (first element is size).
 **		The array is allocated with OS_MAKE. You can OS_FREE it any time.
 */
 
@@ -3924,7 +4533,8 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **	Get a field value (context variable) of an object.
 **
 **	Returns:
-**		Datatype of value or zero if word is not found in the object.
+**		Datatype of value (RXT_UNSUPPORTED for a type extensions cannot receive),
+**		or zero if the word is not found.
 **	Arguments:
 **		obj  - object pointer (e.g. from RXA_OBJECT)
 **		word - global word identifier (integer)
@@ -3953,7 +4563,8 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **	Evaluate a REBOL callback function, either synchronous or asynchronous.
 **
 **	Returns:
-**		Sync callback: type of the result; async callback: true if queued
+**		Sync callback: type of the result, or 0 with the RXE_ code in cbi->result
+**		Async callback: true if queued (false: the cbi is the caller's to free)
 **	Arguments:
 **		cbi - callback information including special option flags,
 **			object pointer (where function is located), function name
@@ -4017,17 +4628,22 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **		utf  - is 0, 8, +/-16, +/-32.
 **		ccr  - Convert LF/CRLF
 **		uni  - keep uni version even for plain ascii
+**
+**  Note:
+**		uni is not used anymore! Instead there is REBCNT err,
+**		which is used to report error position. But not used here,
+**		because this function may be used by old extensions:/
 */
 
 #define RL_REGISTER_HANDLE(a,b,c)   RL->register_handle(a,b,c)
 /*
-**	REBCNT RL_Register_Handle(REBYTE *name, REBCNT size, void* free_func)
+**	REBCNT RL_Register_Handle(const REBYTE *name, REBCNT size, void* free_func)
 **
 **	Stores handle's specification (required data size and optional free callback.
 **
 **	Returns:
-**		symbol id of the word (whether found or new)
-**		or NOT_FOUND if handle with give ID is already registered.
+**		symbol id of the word (whether found or new), or NOT_FOUND when
+**		the name is invalid or registered with another size or free_func.
 **	Arguments:
 **		name      - handle's name as a c-string (length is being detected)
 **		size      - size of needed memory to handle
@@ -4058,6 +4674,10 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **		nothing
 **	Arguments:
 **		hob - handle's context
+**	Notes:
+**		The resources are released now, but the context itself stays
+**		allocated until no value refers to it. A released handle can
+**		therefore never be mistaken for a handle created later.
 **
 */
 
@@ -4074,16 +4694,19 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **		len  - number of source bytes consumed.
 */
 
-#define RL_REGISTER_HANDLE_SPEC(a,b) RL->register_handle_spec(a,b)
+#define RL_REGISTER_HANDLE_SPEC(a,b,c) RL->register_handle_spec(a,b,c)
 /*
-**	REBCNT RL_Register_Handle_Spec(REBYTE *name, REBHSP *spec)
+**	REBCNT RL_Register_Handle_Spec(const REBYTE *name, REBHSP *spec, u32 spec_size)
 **
 **	Stores handle's specification (required data size and optional callbacks).
 **  It's an extended version of old RL_Register_Handle function.
 **
 **	Returns:
-**		symbol id of the word (whether found or new)
-**		or NOT_FOUND if handle with give ID is already registered.
+**		symbol id of the word (whether found or new), or NOT_FOUND when
+**		the name is invalid, is registered with another spec, the spec has
+**		fields this core does not know (see below), or there is no memory.
+**		The same spec registered again (e.g. the extension loaded twice)
+**		returns the same id.
 **	Arguments:
 **		name      - handle's name as a c-string (length is being detected)
 **		spec      - Handle's specification:
@@ -4092,6 +4715,13 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **                  * release function
 **                  * get path accessor
 **                  * set path accessor
+**                  * mold function
+**		spec_size - sizeof(REBHSP) as the caller sees it
+**	Notes:
+**		A spec from an older extension is shorter: the missing fields are
+**		taken as unset. One from a newer extension is longer: it is refused
+**		when any field this core does not know is set, because the extension
+**		would rely on something which is silently ignored.
 **
 */
 
@@ -4125,6 +4755,507 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 **
 */
 
+#define RL_STRUCT_SPEC(a)           RL->struct_spec(a)
+/*
+**	REBSER* RL_Struct_Spec(REBCNT id)
+**
+**	Get struct specification.
+**
+**	Returns:
+**		Returns a struct specification data.
+**	Arguments:
+**		id - unique struct id (counted as a hash of the specification)
+*/
+
+#define RL_ENCODE_UTF8_CHAR(a,b)    RL->encode_utf8_char(a,b)
+/*
+**	REBCNT RL_Encode_UTF8_Char(REBYTE *dst, REBU32 chr)
+**
+**	Converts a single char to UTF8 code-point.
+**
+**	Returns:
+**		Returns length of char stored in dst
+**	Arguments:
+**		dst  - UTF8 encoded data
+**		chr  - Unicode character.
+*/
+
+#define RL_MEM_ALLOC(a,b)           RL->mem_alloc(a,b)
+/*
+**	void* RL_Mem_Alloc(void *opaque, size_t size)
+**
+**	Allocates memory either using a memory pool or standard dynamic memory allocation.
+**	It keeps info about this memory and checks if memory use is not over policy.
+**	Such allocated memory must be freed using `RL_Mem_Free` function!
+**
+**	Returns:
+**		Pointer to the newly allocated memory
+**	Arguments:
+**		opaque  - unused
+**		size    - required memory size
+*/
+
+#define RL_MEM_FREE(a,b)            RL->mem_free(a,b)
+/*
+**	void RL_Mem_Free(void* opaque, void* address)
+**
+**	Frees memory allocated using the `RL_Mem_Alloc` function.
+**
+**	Returns:
+**		nothing
+**	Arguments:
+**		opaque  - unused
+**		address - memory address to be freed
+*/
+
+#define RL_REGISTER_COMPRESS_METHOD(a,b,c) RL->register_compress_method(a,b,c)
+/*
+**	int RL_Register_Compress_Method(const REBYTE* name, COMPRESS_FUNC encoder, DECOMPRESS_FUNC decoder)
+**
+**	Register external compression functions.
+**
+**	Returns:
+**		TRUE if succesfully registered.
+**	Arguments:
+**		name - null ternimanted name of the compression method
+**		encoder - external compress function
+*/
+
+#define RL_STRUCT_INFO(a,b,c)       RL->struct_info(a,b,c)
+/*
+**	REBFLG RL_Struct_Info(RXIARG *arg, RXISTRU *out, u32 out_size)
+**
+**	Resolve a struct argument into a directly usable description.
+**
+**	A struct value is a view into a shared data series, so its size and
+**	flags live in the specification, not in the series. This performs the
+**	spec lookup once and validates that the view fits into the data.
+**
+**	Returns:
+**		TRUE when the argument describes a usable struct, else FALSE
+**		(no data series, unknown spec id, or the view runs past the data).
+**	Arguments:
+**		arg - struct argument as received in a command frame
+**		out - filled with data pointer, size, count, id, flags, field list
+**		out_size - sizeof(RXISTRU) as the caller sees it; no more than
+**		           that is written
+**
+*/
+
+#define RL_MAKE_STRUCT(a,b,c,d)     RL->make_struct(a,b,c,d)
+/*
+**	REBFLG RL_Make_Struct(RXIARG *out, REBCNT id, RXISTRU *info, u32 info_size)
+**
+**	Create a new struct value of an already registered specification.
+**
+**	The specification must already exist in system/catalog/structs, where
+**	Prepare_Struct interns it when Rebol code evaluates `make struct!
+**	[...]` - so an extension instantiates a shape its own module declared
+**	rather than defining one in C. The data series is allocated zeroed and
+**	is owned by the struct.
+**
+**	The zeroing is required, not incidental: a zeroed `rebval!` field reads
+**	as END, which get_scalar reports as none and Mark_Struct_Fields skips.
+**	Uninitialized bytes there would be marked by the GC as garbage values.
+**
+**	Like RL_Make_String and RL_Make_Block, the result is protected from the
+**	GC only as a recently allocated series. Store it into a command frame
+**	argument and return it; do not hold it across a large number of other
+**	allocations.
+**
+**	Returns:
+**		TRUE when the struct was created, else FALSE (unknown spec id or
+**		a zero-sized specification).
+**	Arguments:
+**		out  - command frame argument which receives the new struct
+**		id   - spec id (hash of the specification block)
+**		info - filled like RL_Struct_Info; may be NULL
+**		info_size - sizeof(RXISTRU) as the caller sees it (ignored when
+**		            info is NULL)
+**
+*/
+
+#define RL_ALLOC(a)                 RL->alloc(a)
+/*
+**	void* RL_Alloc(size_t size)
+**
+**	Allocate memory that the interpreter itself may free.
+**
+**	Unlike RL_Mem_Alloc, this is the interpreter's plain accounted
+**	allocator - the same one used internally by Make_Mem - so a buffer
+**	handed back to the core (for example a codec's output, freed by
+**	DO-CODEC with a known size) must come from here, not from
+**	RL_Mem_Alloc, whose result carries a hidden header and may live in
+**	a memory pool. Free with RL_Free and the size passed to RL_Alloc.
+**
+**	Returns:
+**		Pointer to uninitialized memory, or 0 on failure.
+**	Arguments:
+**		size - number of bytes
+*/
+
+#define RL_FREE(a,b)                RL->free(a,b)
+/*
+**	void RL_Free(void *mem, size_t size)
+**
+**	Frees memory allocated with RL_Alloc. The size must match.
+**
+**	Returns:
+**		nothing
+**	Arguments:
+**		mem  - pointer to initialized memory
+**		size - number of bytes
+*/
+
+#define RL_REGISTER_DEVICE(a,b)     RL->register_device(a,b)
+/*
+**	int RL_Register_Device(REBDEV *dev, u32 dev_size)
+**
+**	Add a device to the device table at run time.
+**
+**	Returns:
+**		The assigned device id (>= RDI_MAX), or a negative RDR_ code:
+**		RDR_TABLE_FULL, RDR_BAD_DEVICE or RDR_BAD_REBDEV.
+**	Arguments:
+**		dev      - device structure, usually from DEFINE_DEV
+**		dev_size - sizeof(REBDEV) as the caller sees it
+**	Notes:
+**		The device and its command table must stay valid for the life
+**		of the process - devices cannot be unregistered, so a library
+**		which registers one must not be unloaded.
+**
+**		Pass the id as req->device to reach the device; events are
+**		posted with EVM_DEVICE and evt.req, as for built-in devices.
+*/
+
+#define RL_PORT_STATE(a,b)          RL->port_state(a,b)
+/*
+**	REBREQ *RL_Port_State(REBSER *port, REBCNT device)
+**
+**	Get the native request of a port, creating it if it does not exist.
+**
+**	This is the handle the event machinery recognizes: the request it
+**	returns has req->port set, so an EVM_DEVICE event carrying it wakes
+**	that port. An extension must not improvise one - Pending_Port reads
+**	port/state as a REBREQ without checking the handle type, so a handle
+**	of any other type parked there is read as a request.
+**
+**	Returns:
+**		The port's request, or 0 if `port` is not a usable port frame.
+**	Arguments:
+**		port   - port frame, as received in a port! command argument
+**		device - device id from RL_Register_Device
+**	Notes:
+**		The state holds the port's request followed by a second request
+**		used internally by net ports for WRITE (see PORT_STATE_REQS in
+**		c-port.c). The returned request is the first one; it has the size
+**		sizeof(REBREQ), so a device needing more must keep it behind
+**		req->handle, the way dev-midi.c does.
+**
+**		Allocating the handle can trap on out of memory, which longjmps
+**		out of the extension - do not hold resources that only a return
+**		would release across this call.
+*/
+
+#define RL_DO_DEVICE(a,b)           RL->do_device(a,b)
+/*
+**	int RL_Do_Device(REBREQ *req, REBCNT command)
+**
+**	Run a device command, as OS_Do_Device does for the built-in ports.
+**
+**	Returns:
+**		=0 command succeeded
+**		>0 command is pending (the request was attached for polling)
+**		<0 command failed; req->error holds the code
+**	Arguments:
+**		req     - request, usually from RL_Port_State
+**		command - RDC_ command code
+**	Notes:
+**		Only devices added by RL_Register_Device can be driven this way.
+**		The built-in devices are reached through their own port schemes,
+**		which apply the security policy (Secure_Port) before dispatching;
+**		an extension must not route around that.
+*/
+
+#define RL_FORM_VALUE(a,b,c,d,e)    RL->form_value(a,b,c,d,e)
+/*
+**	REBINT RL_Form_Value(REBSER *dst, RXIARG val, REBCNT type, REBCNT limit, REBCNT flags)
+**
+**	Form (or mold) a value into a UTF-8 string series.
+**
+**	Returns:
+**		Number of bytes written, or -1 when dst is not a byte string or
+**		the value is not valid.
+**	Arguments:
+**		dst   - target string; reset first unless RXF_APPEND is set
+**		val   - the value, as RXIARG + its RXT_ type
+**		limit - max bytes (0 = no limit); longer output is cut at a
+**		        character boundary and ends with "..."
+**		flags - RXF_MOLD: mold instead of form
+**		        RXF_APPEND: append to dst instead of replacing it
+**	Notes:
+**		Uses the shared mold buffer, so it must not be called while
+**		another mold is in progress (e.g. from a handle's mold callback).
+*/
+
+#define RL_VECTOR_STRUCT_INFO(a,b,c,d) RL->vector_struct_info(a,b,c,d)
+/*
+**	REBFLG RL_Vector_Struct_Info(RXIARG *vec, REBCNT n, RXISTRU *out, u32 out_size)
+**
+**	Describe an element of a vector of structs.
+**
+**	Returns:
+**		TRUE when element n exists. FALSE when it does not, or when the
+**		value is not a vector of structs.
+**	Arguments:
+**		vec      - vector argument as received in a command frame
+**		n        - element, counted from the vector's index (zero based)
+**		out      - filled like RL_Struct_Info: data of element n, size,
+**		           count, id, flags and the field list
+**		out_size - sizeof(RXISTRU) as the caller sees it
+**	Notes:
+**		For a vector of structs (even an empty one, or with n past its
+**		tail) the spec fields are filled; data only for an existing
+**		element. An element is a struct view into the vector's series:
+**		series + offset (index + n) * size + id, which RL_Struct_Info
+**		accepts. Vectors of structs never hold Rebol values.
+*/
+
+#define RL_MAKE_STRUCT_VECTOR(a,b,c,d) RL->make_struct_vector(a,b,c,d)
+/*
+**	int RL_Make_Struct_Vector(RXIARG *out, REBCNT id, REBINT cols, REBINT rows)
+**
+**	Allocate a new vector of structs of an already registered specification.
+**
+**	Returns:
+**		1 on success, 0 on failure (`out` is then left untouched): unknown
+**		spec id, a spec holding Rebol values or larger than 255 bytes, cols
+**		negative, rows less than 1 or too large, or no memory.
+**	Arguments:
+**		out:  RXIARG to receive the vector (series, index and info)
+**		id:   spec id of the element (e.g. RXISTRU.id of a struct argument)
+**		cols: number of elements per row (0 makes an empty vector)
+**		rows: number of rows; 1 for an unshaped (plain) vector
+**	Notes:
+**		Elements are zero-filled. Like RL_Make_Vector, the result is GC
+**		protected only as a recent allocation - return it right away.
+*/
+
+#define RL_MONEY_TO_DECIMAL(a)      RL->money_to_decimal(a)
+/*
+**	double RL_Money_To_Decimal(RXIARG *arg)
+**
+**	Convert a money! argument to a decimal.
+**
+**	Returns:
+**		The amount as a decimal (it may lose precision), 0.0 when arg is NULL.
+**	Arguments:
+**		arg - money! argument as received in a command frame
+*/
+
+#define RL_DECIMAL_TO_MONEY(a,b)    RL->decimal_to_money(a,b)
+/*
+**	void RL_Decimal_To_Money(RXIARG *out, double d)
+**
+**	Store a decimal into an argument as a money! value.
+**
+**	Returns:
+**		nothing
+**	Arguments:
+**		out - argument to receive the value; set its type to RXT_MONEY
+**		d   - the amount
+*/
+
+#define RL_MAKE_ERROR(a,b,c,d)      RL->make_error(a,b,c,d)
+/*
+**	REBFLG RL_Make_Error(RXIARG *out, const REBYTE *type, const REBYTE *id, RXIARG *args)
+**
+**	Make an error of system/catalog/errors, to be raised with RXR_ERROR_VALUE.
+**
+**	Returns:
+**		TRUE when made, FALSE for an unknown type or id, an id of another
+**		category, a throw (code 0) category, or invalid arguments.
+**	Arguments:
+**		out  - receives the error! (set its type to RXT_ERROR)
+**		type - category name, like "script" or "access"
+**		id   - error id, like "invalid-arg"
+**		args - up to 3 arguments in callback layout (RXI_COUNT and
+**		       RXI_TYPE in element 0, values from element 1), or NULL
+**	Notes:
+**		The arguments are read before out is written, so out may be one
+**		of the frame slots they come from.
+*/
+
+#define RL_REGISTER_CHECKSUM(a,b,c) RL->register_checksum(a,b,c)
+/*
+**	REBCNT RL_Register_Checksum(const REBYTE *name, REBCSP *spec, u32 spec_size)
+**
+**	Registers a digest method for CHECKSUM, its /with (HMAC), the checksum
+**	port and FILE-CHECKSUM; the name is added to system/catalog/checksums.
+**
+**	Returns:
+**		symbol id of the name, or NOT_FOUND when refused: an invalid name,
+**		the name of an integer checksum (adler32, crc24, crc32, tcp, hash),
+**		a built-in method without CHECKSUM_REPLACE, a name registered with
+**		another spec, an invalid spec, fields this core does not know set,
+**		or no memory. The same spec registered again returns the same id.
+**	Arguments:
+**		name      - the method's name as a c-string
+**		spec      - digest_size (1..128), ctx_size, block_size (0 = no HMAC,
+**		            else digest_size..128), flags and the init, update and
+**		            final callbacks (all required)
+**		spec_size - sizeof(REBCSP) as the caller sees it
+**	Notes:
+**		The state (ctx_size bytes) is allocated by the core and is 8-byte
+**		aligned; a method needing more must align inside it. Unless
+**		CHECKSUM_FINAL_KEEPS_STATE is set, final is called on a copy of the
+**		state, so it may destroy it. A built-in replaced with CHECKSUM_REPLACE
+**		stays replaced for the rest of the session.
+*/
+
+#define RL_REGISTER_CIPHER(a,b,c)   RL->register_cipher(a,b,c)
+/*
+**	REBCNT RL_Register_Cipher(const REBYTE *name, REBCIS *spec, u32 spec_size)
+**
+**	Registers a cipher for the crypt port; the name is added to
+**	system/catalog/ciphers.
+**
+**	Returns:
+**		symbol id of the name, or NOT_FOUND when refused: an invalid name,
+**		a built-in cipher without CIPHER_REPLACE, a name registered with
+**		another spec, an invalid spec, fields this core does not know set,
+**		no memory, or a build without the crypt port. The same spec
+**		registered again returns the same id.
+**	Arguments:
+**		name      - the cipher's name as a c-string
+**		spec      - sizes, flags and callbacks (see REBCIS)
+**		spec_size - sizeof(REBCIS) as the caller sees it
+**	Notes:
+**		The core checks the key and IV lengths, buffers whole blocks,
+**		routes the first aad-length bytes to aad, zero-pads the last block
+**		on TAKE, and appends the tag (encrypting) or holds it back from the
+**		input and compares it in constant time (decrypting). Output READ
+**		before TAKE is not authenticated yet.
+*/
+
+#define RL_RANDOM_BYTES(a,b,c)      RL->random_bytes(a,b,c)
+/*
+**	int RL_Random_Bytes(void *ctx, REBYTE *dest, size_t length)
+**
+**	Fills dest with cryptographically secure random bytes.
+**	Returns:
+**		0 on success, nonzero on failure; never raises a Rebol error.
+**	Arguments:
+**		ctx     - unused, pass NULL (the shared CTR-DRBG is always used)
+**		dest    - destination bytes
+**		length  - number of bytes
+**	Notes:
+**		Has the signature of the mbedtls f_rng callback, so it may be
+**		passed directly where mbedtls expects a random generator.
+*/
+
+#define RL_MAKE_MAP(a)              RL->make_map(a)
+/*
+**	REBSER *RL_Make_Map(u32 size)
+**
+**	Makes an empty map.
+**	Returns:
+**		A pointer to the map's series.
+**	Arguments:
+**		size - number of key/value pairs to reserve room for
+**	Notes:
+**		Fill it with RL_Map_Put. Return it with RXT_MAP and index 0, or
+**		store it in a block or another map.
+*/
+
+#define RL_MAP_PUT(a,b,c,d,e,f)     RL->map_put(a,b,c,d,e,f)
+/*
+**	int RL_Map_Put(REBSER *map, RXIARG key, int key_type, RXIARG val, int val_type, u32 flags)
+**
+**	Adds a key to a map with the given value, or replaces the value of
+**	an existing key (like PUT).
+**	Returns:
+**		1 if the key was added (also a removed key put again), 0 if the
+**		value of an existing key was replaced, -1 if refused: not a map,
+**		a protected map, a none or unset key, or an invalid key or value.
+**		Never raises an error.
+**	Arguments:
+**		map      - map series pointer (from RL_Make_Map, or a map argument)
+**		key      - the key
+**		key_type - datatype of the key
+**		val      - the value
+**		val_type - datatype of the value
+**		flags    - RXMF_CASE to compare keys case-sensitively (like put/case)
+**	Notes:
+**		A word key is stored as a set-word, and a string or binary key is
+**		copied (as with PUT).
+*/
+
+#define RL_MAP_GET(a,b,c,d,e)       RL->map_get(a,b,c,d,e)
+/*
+**	int RL_Map_Get(REBSER *map, RXIARG key, int key_type, RXIARG *result, u32 flags)
+**
+**	Gets the value of a key in a map (like SELECT).
+**	Returns:
+**		Datatype of the value (RXT_UNSUPPORTED for a type extensions
+**		cannot receive), 0 if the key is not in the map (or was removed),
+**		-1 if refused: not a map, or an invalid key. Never raises an error.
+**	Arguments:
+**		map      - map series pointer
+**		key      - the key
+**		key_type - datatype of the key
+**		result   - set to the value
+**		flags    - RXMF_CASE to compare keys case-sensitively (like select/case)
+*/
+
+#define RL_WORD_CANON(a)            RL->word_canon(a)
+/*
+**	u32 RL_Word_Canon(u32 word)
+**
+**	Returns the canonical id of a word id.
+**	Returns:
+**		The canonical word id, or 0 for an invalid id.
+**	Arguments:
+**		word - any word id (e.g. from RL_Map_Word or RL_Get_Word_Sym)
+**	Notes:
+**		Word ids received from Rebol (arguments, RL_Get_Value, RL_Get_Field,
+**		RL_Words_Of_Object, RL_Map_Words, path accessors) are canonical.
+**		RL_Map_Word returns the id of the exact spelling, which is the
+**		canonical one only when that spelling was the first one seen, so
+**		compare RL_Word_Canon(RL_Map_Word(...)) with received ids.
+*/
+
+#define RL_GET_WORD_SYM(a,b)        RL->get_word_sym(a,b)
+/*
+**	u32 RL_Get_Word_Sym(REBSER *series, u32 index)
+**
+**	Returns the exact-spelling id of a word in a block or map.
+**	Returns:
+**		The word id of the exact spelling, or 0 when there is no word
+**		at the index (or the series is not a block or map).
+**	Arguments:
+**		series - block or map series pointer
+**		index  - index of the value (zero based; in a map, keys are at
+**			even indexes)
+**	Notes:
+**		RL_Get_Value gives the canonical id of the same word.
+*/
+
+#define RL_GET_FIELD_SYM(a,b)       RL->get_field_sym(a,b)
+/*
+**	u32 RL_Get_Field_Sym(REBSER *obj, u32 index)
+**
+**	Returns the exact-spelling id of an object's field name.
+**	Returns:
+**		The word id of the exact spelling, or 0 when index is not the
+**		index of a field.
+**	Arguments:
+**		obj   - object pointer (e.g. from RXA_OBJECT)
+**		index - index of the field, as in RL_Words_Of_Object (one based)
+**	Notes:
+**		RL_Words_Of_Object gives the canonical ids of the same names.
+*/
+
 
 
 #define RL_MAKE_BINARY(s) RL_MAKE_STRING(s, FALSE)
@@ -4132,7 +5263,7 @@ extern RL_LIB *RL;  // is passed to the RX_Init() function
 #ifndef REB_EXT // not extension lib, use direct calls to r3lib
 
 RL_API void RL_Version(REBYTE vers[]);
-RL_API int RL_Init(REBARGS *rargs, void *lib);
+RL_API REBARGS* RL_Init(int argc, char **argv);
 RL_API void RL_Dispose(void);
 RL_API int RL_Start(REBYTE *bin, REBINT len, REBCNT flags);
 RL_API void RL_Reset(void);
@@ -4142,7 +5273,7 @@ RL_API int RL_Do_String(REBYTE *text, REBCNT flags, RXIARG *result);
 RL_API int RL_Do_Binary(REBYTE *bin, REBINT length, REBCNT flags, REBCNT key, RXIARG *result);
 RL_API int RL_Do_Block(REBSER *blk, REBCNT flags, RXIARG *result);
 RL_API void RL_Do_Commands(REBSER *blk, REBCNT flags, REBCEC *context);
-RL_API void RL_Print(REBYTE *fmt, ...);
+RL_API void RL_Print(const REBYTE *fmt, ...);
 RL_API void RL_Print_TOS(REBCNT flags, REBYTE *marker);
 RL_API int RL_Event(REBEVT *evt);
 RL_API int RL_Update_Event(REBEVT *evt);
@@ -4150,7 +5281,7 @@ RL_API void *RL_Make_Block(u32 size);
 RL_API void RL_Expand_Series(REBSER *series, REBCNT index, REBCNT delta);
 RL_API void *RL_Make_String(u32 size, int unicode);
 RL_API void *RL_Make_Image(u32 width, u32 height);
-RL_API void *RL_Make_Vector(REBINT type, REBINT sign, REBINT dims, REBINT bits, REBINT size);
+RL_API int RL_Make_Vector(RXIARG *out, REBCNT type, REBINT cols, REBINT rows);
 RL_API void RL_Protect_GC(REBSER *series, u32 flags);
 RL_API int RL_Get_String(REBSER *series, u32 index, void **str, REBOOL needs_wide);
 RL_API int RL_Get_UTF8_String(REBSER *series, u32 index, void **str);
@@ -4159,7 +5290,7 @@ RL_API u32 *RL_Map_Words(REBSER *series);
 RL_API REBYTE *RL_Word_String(u32 word);
 RL_API u32 RL_Find_Word(u32 *words, u32 word);
 RL_API REBUPT RL_Series(REBSER *series, REBCNT what);
-RL_API int RL_Get_Char(REBSER *series, u32 index);
+RL_API REBU32 RL_Get_Char(REBSER *series, u32 index, u32 *next);
 RL_API u32 RL_Set_Char(REBSER *series, u32 index, u32 chr);
 RL_API int RL_Get_Value_Resolved(REBSER *series, u32 index, RXIARG *result);
 RL_API int RL_Get_Value(REBSER *series, u32 index, RXIARG *result);
@@ -4171,13 +5302,212 @@ RL_API int RL_Callback(RXICBI *cbi);
 RL_API REBCNT RL_Encode_UTF8(REBYTE *dst, REBINT max, void *src, REBCNT *len, REBFLG uni, REBFLG opts);
 RL_API REBSER* RL_Encode_UTF8_String(void *src, REBCNT len, REBFLG uni, REBFLG opts);
 RL_API REBSER* RL_Decode_UTF_String(REBYTE *src, REBCNT len, REBINT utf, REBFLG ccr, REBFLG uni);
-RL_API REBCNT RL_Register_Handle(REBYTE *name, REBCNT size, void* free_func);
+RL_API REBCNT RL_Register_Handle(const REBYTE *name, REBCNT size, void* free_func);
 RL_API REBHOB* RL_Make_Handle_Context(REBCNT sym);
 RL_API void RL_Free_Handle_Context(REBHOB *hob);
 RL_API REBCNT RL_Decode_UTF8_Char(const REBYTE *str, REBCNT *len);
-RL_API REBCNT RL_Register_Handle_Spec(REBYTE *name, REBHSP *spec);
+RL_API REBCNT RL_Register_Handle_Spec(const REBYTE *name, REBHSP *spec, u32 spec_size);
 RL_API REBSER* RL_To_Local_Path(RXIARG *file, REBFLG full, REBFLG utf8);
 RL_API REBSER* RL_To_Rebol_Path(void *src, REBCNT len, REBINT uni);
+RL_API REBSER* RL_Struct_Spec(REBCNT id);
+RL_API REBCNT RL_Encode_UTF8_Char(REBYTE *dst, REBU32 chr);
+RL_API void* RL_Mem_Alloc(void *opaque, size_t size);
+RL_API void RL_Mem_Free(void* opaque, void* address);
+RL_API int RL_Register_Compress_Method(const REBYTE* name, COMPRESS_FUNC encoder, DECOMPRESS_FUNC decoder);
+RL_API REBFLG RL_Struct_Info(RXIARG *arg, RXISTRU *out, u32 out_size);
+RL_API REBFLG RL_Make_Struct(RXIARG *out, REBCNT id, RXISTRU *info, u32 info_size);
+RL_API void* RL_Alloc(size_t size);
+RL_API void RL_Free(void *mem, size_t size);
+RL_API int RL_Register_Device(REBDEV *dev, u32 dev_size);
+RL_API REBREQ *RL_Port_State(REBSER *port, REBCNT device);
+RL_API int RL_Do_Device(REBREQ *req, REBCNT command);
+RL_API REBINT RL_Form_Value(REBSER *dst, RXIARG val, REBCNT type, REBCNT limit, REBCNT flags);
+RL_API REBFLG RL_Vector_Struct_Info(RXIARG *vec, REBCNT n, RXISTRU *out, u32 out_size);
+RL_API int RL_Make_Struct_Vector(RXIARG *out, REBCNT id, REBINT cols, REBINT rows);
+RL_API double RL_Money_To_Decimal(RXIARG *arg);
+RL_API void RL_Decimal_To_Money(RXIARG *out, double d);
+RL_API REBFLG RL_Make_Error(RXIARG *out, const REBYTE *type, const REBYTE *id, RXIARG *args);
+RL_API REBCNT RL_Register_Checksum(const REBYTE *name, REBCSP *spec, u32 spec_size);
+RL_API REBCNT RL_Register_Cipher(const REBYTE *name, REBCIS *spec, u32 spec_size);
+RL_API int RL_Random_Bytes(void *ctx, REBYTE *dest, size_t length);
+RL_API REBSER *RL_Make_Map(u32 size);
+RL_API int RL_Map_Put(REBSER *map, RXIARG key, int key_type, RXIARG val, int val_type, u32 flags);
+RL_API int RL_Map_Get(REBSER *map, RXIARG key, int key_type, RXIARG *result, u32 flags);
+RL_API u32 RL_Word_Canon(u32 word);
+RL_API u32 RL_Get_Word_Sym(REBSER *series, u32 index);
+RL_API u32 RL_Get_Field_Sym(REBSER *obj, u32 index);
 
 #endif
+
+
+// File: reb-ext-common.h
+/***********************************************************************
+**
+**  REBOL [R3] Language Interpreter and Run-time Environment
+**
+**  Copyright 2012-2026 Rebol Open Source Contributors
+**  REBOL is a trademark of REBOL Technologies
+**
+**  Licensed under the Apache License, Version 2.0 (the "License");
+**  you may not use this file except in compliance with the License.
+**  You may obtain a copy of the License at
+**
+**  http://www.apache.org/licenses/LICENSE-2.0
+**
+************************************************************************
+**
+**  Summary: Convenience macros shared by extension command sources
+**  Module:  reb-ext-common.h
+**  Author:  Oldes
+**  Notes:
+**      Deliberately includes nothing. The extension decides which
+**      header provides the API - `reb-host.h` for an extension built
+**      inside this repository (either embedded or as a library), or
+**      the amalgamated `rebol-extension.h` for one built out of tree.
+**      List both in the specification's `c-include:`, API header first.
+**
+***********************************************************************/
+
+#ifndef REB_EXT_COMMON_H
+#define REB_EXT_COMMON_H
+
+/***********************************************************************
+**  Host function table
+**
+**  The table is append-only: a host older than the headers an extension
+**  was built with has a shorter one. RX_Init gets its size in `opts`
+**  (0 from hosts which do not pass it) and refuses such a host, rather
+**  than call past the end of its table. It is the only check RX_Init
+**  does (see the RX_Init generated by make-extension.r3).
+***********************************************************************/
+
+#define RL_LIB_OK(opts)  (RXI_LIB_SIZE(opts) >= sizeof(RL_LIB))
+
+
+/***********************************************************************
+**  Struct layout
+**
+**  The structs shared with the host must have the same layout on both
+**  sides (CHECK_STRUCT_ALIGN in reb-lib.h). That is known when the
+**  extension is compiled, so it is checked then: a wrongly packed
+**  extension fails to build (with this type's name in the error)
+**  instead of failing to load on a user's machine.
+***********************************************************************/
+
+#ifdef REB_EXT
+typedef char CHECK_STRUCT_ALIGN_failed__shared_structs_differ_from_the_host
+	[CHECK_STRUCT_ALIGN ? 1 : -1];
+#endif
+
+
+// Return type of every command function. The dispatch table requires
+// them all to share this signature; see the generated commands table.
+#define COMMAND int
+
+// Raise an error of system/catalog/errors, with frame slot n as its arg1
+// (0 for none). An unknown type/id raises command-fail with the id text.
+#define RETURN_ERROR_ID(type, id, n) do {                                        \
+	RXIARG a_[2] = {{0}};                                                        \
+	RXI_COUNT(a_) = 0;                                                           \
+	if (n) { a_[1] = RXA_ARG(frm, n); RXI_COUNT(a_) = 1; RXI_TYPE(a_, 1) = RXA_TYPE(frm, n); } \
+	if (!RL_MAKE_ERROR(&RXA_ARG(frm, 1), (const REBYTE*)(type), (const REBYTE*)(id), a_)) \
+		RETURN_ERROR(id);                                                        \
+	RXA_TYPE(frm, 1) = RXT_ERROR;                                                \
+	return RXR_ERROR_VALUE;                                                      \
+} while (0)
+
+// Returns script/invalid-arg described by a null terminated C string.
+// Same rules as RETURN_ERROR: slot 1 must hold the message, not a value,
+// so never return RXR_BAD_ARGS without setting it.
+#define RETURN_BAD_ARGS(msg) \
+	do { RXA_SERIES(frm, 1) = (REBSER*)(msg); return RXR_BAD_ARGS; } while(0)
+
+
+/***********************************************************************
+**  Argument access
+**
+**  `frm` is the command frame; argument numbering is 1-based and counts
+**  refinements as slots of their own, with a refinement's own arguments
+**  following it. For `foo: command [a /part len]`, `a` is 1, `/part`
+**  is 2 and `len` is 3.
+***********************************************************************/
+
+#define ARG_Double(n)         RXA_DEC64(frm,n)
+#define ARG_Float(n)          (float)RXA_DEC64(frm,n)
+#define ARG_Int32(n)          RXA_INT32(frm,n)
+#define ARG_Int64(n)          RXA_INT64(frm,n)
+#define ARG_Handle_Series(n)  RXA_HANDLE_CONTEXT(frm, n)->series
+
+// Series argument which may legitimately be none.
+#define OPT_SERIES(n)         (RXA_TYPE(frm,n) == RXT_NONE ? NULL : RXA_SERIES(frm, n))
+
+// Tests that argument `n` is a handle of the registered type `t`.
+#define FRM_IS_HANDLE(n, t)   (RXA_TYPE(frm,n) == RXT_HANDLE && RXA_HANDLE_TYPE(frm, n) == t)
+
+// "Not found" as the RL_ API returns it (in a 32-bit id or code point).
+// Unlike NOT_FOUND, it does not follow the width of REBLEN.
+#define RL_NOT_FOUND  ((REBCNT)-1)
+// TRUE when RL_REGISTER_HANDLE_SPEC (or RL_REGISTER_HANDLE) succeeded. They
+// report a refused spec with RL_NOT_FOUND, not zero; zero is also caught, so
+// a handle type variable which was never registered fails the check too.
+#define IS_HANDLE_REGISTERED(sym)  ((sym) != RL_NOT_FOUND && (sym) != 0)
+
+/***********************************************************************
+**  Returning
+***********************************************************************/
+
+// Returns an error described by a null terminated C string.
+//
+// NOTE: on this path args[1].series is NOT a series - the interpreter
+// reads it back as a `const REBYTE*`, measures it with LEN_BYTES and
+// copies it into a fresh Rebol string, so a static string is correct
+// and its lifetime is not an issue. The cast only silences the type.
+#define RETURN_ERROR(err) \
+	do { RXA_SERIES(frm, 1) = (REBSER*)(err); return RXR_ERROR; } while(0)
+
+#define RETURN_HANDLE(hob)                   \
+	RXA_HANDLE(frm, 1)       = hob;          \
+	RXA_HANDLE_TYPE(frm, 1)  = hob->sym;     \
+	RXA_HANDLE_FLAGS(frm, 1) = hob->flags;   \
+	RXA_TYPE(frm, 1) = RXT_HANDLE;           \
+	return RXR_VALUE
+
+
+/***********************************************************************
+**  String building
+**
+**  Appends printf-formatted text to a Rebol string series, expanding it
+**  when needed. Requires an `int len` (or REBLEN/size_t) in scope.
+***********************************************************************/
+
+#define APPEND_STRING(str, ...) \
+	do { \
+		size_t __len = snprintf(NULL, 0, __VA_ARGS__); \
+		if (__len > (size_t)(SERIES_REST(str)-SERIES_LEN(str))) { \
+			RL_EXPAND_SERIES(str, SERIES_TAIL(str), (REBCNT)__len); \
+			SERIES_TAIL(str) -= (REBLEN)__len; \
+		} \
+		len = snprintf( \
+			SERIES_TEXT(str)+SERIES_TAIL(str), \
+			SERIES_REST(str)-SERIES_TAIL(str), \
+			__VA_ARGS__ \
+		); \
+		SERIES_TAIL(str) += (REBLEN)len; \
+	} while(0)
+
+
+/***********************************************************************
+**  Tracing (compiled out unless USE_TRACES is defined)
+***********************************************************************/
+
+#ifdef  USE_TRACES
+#include <stdio.h>
+#define debug_print(fmt, ...) do { printf(fmt, __VA_ARGS__); } while (0)
+#define trace(str) puts(str)
+#else
+#define debug_print(fmt, ...)
+#define trace(str)
+#endif
+
+#endif // REB_EXT_COMMON_H
 
