@@ -6,21 +6,74 @@
 
 # Rebol/OpenCV
 
-Initial implementation of the OpenCV extension for [Rebol3](https://github.com/Oldes/Rebol3) (3.14.0 or newer).
+[OpenCV](https://opencv.org/) 5 extension for [Rebol3](https://github.com/Oldes/Rebol3) (a version with the extension ABI 1).
 
-So far it is considered just like a proof of concept and tested only on macOS with [OpenCV installed using homebrew](https://formulae.brew.sh/formula/opencv)!
+Supported systems: **Windows** (x86, x64, arm64), **macOS** (x64, arm64) and **Linux** (x86, x64).
 
+The extension wraps the OpenCV modules `core`, `imgproc`, `imgcodecs`, `videoio` and `objdetect`, plus `highgui` in the shared build.
+For the list of commands and other values, read [Commands.md](Commands.md). Feature requests are welcome.
 
-When building on macOS, the setup expects, that OpenCV includes and libs are accessible. So it is recommanded to use something like:
+## Builds
+
+There are two builds of the extension. Both are imported as the module `opencv` - only one of them can be used at a time,
+and code written for one runs with the other (except for the HighGUI commands, see below).
+
+### Default build (self-contained)
+
+File `opencv-abi1-<arch>.rebx`. OpenCV (as one `opencv_world` library) and its image codecs (zlib, PNG, JPEG, TIFF, WebP)
+are linked into the `.rebx` file itself, so nothing else needs to be installed. On Linux and macOS the OpenCV symbols are hidden,
+so they cannot clash with other extensions or the host.
+
+* There is **no HighGUI**: windows are meant to be handled by Rebol (or another extension).
+  The window related commands remain, but raise an error: `Not available in this build (no highgui)!`
+* Cameras work through the system backend (MSMF, AVFoundation, V4L) and MJPG/AVI files through OpenCV's own codec.
+  Other video formats need OpenCV's **FFmpeg plugin**, which is loaded at run time when it is available.
+* No IPP, JPEG 2000 and OpenEXR support.
+
+### Shared build
+
+File `opencv-shared-abi1-<arch>.rebx`. The extension is small and links the shared OpenCV libraries,
+which must be available when it is imported:
+
+* **Windows**: the `opencv_*500.dll` files must be in a folder listed in `PATH`. The folder of the `.rebx` file is _not_ searched,
+  so placing the DLLs next to it is not enough. A missing DLL is reported as error `126`.
+* **macOS**: the `.dylib` files are expected next to the `.rebx` file (`@loader_path`).
+* **Linux**: the `.so` files must be found by the dynamic linker (installed system-wide, or listed in `LD_LIBRARY_PATH`).
+
+Use it for **HighGUI** (`imshow`, `namedWindow`, `waitKey`, trackbars and mouse callbacks - most of the examples below),
+or to run with your own build of OpenCV. Video is limited to the backends built into OpenCV (no FFmpeg).
+
+To use it in place of the default build, import it by its file name, or install it as `opencv-abi1-<arch>.rebx`:
+```rebol
+cv: import %path/to/opencv-shared-abi1-x64.rebx
 ```
-ln -s /opt/homebrew/Cellar/opencv/4.6.0/include/opencv4/opencv2 /usr/local/include/opencv2
-ln -s /opt/homebrew/Cellar/opencv/4.6.0/lib /usr/local/lib/opencv
+
+On **macOS**, Rebol must be signed with entitlements containing `com.apple.security.cs.disable-library-validation`
+set to `true` to import either build.
+
+Use `cv/info` to see what the loaded build supports (version, threads, CPU features, video backends...).
+
+### Building
+
+The extension is built with [Siskin](https://github.com/Siskin-framework/Builder) from [Rebol-OpenCV.nest](Rebol-OpenCV.nest),
+which also contains the eggs to build OpenCV itself with CMake (installed in `$SISKIN_INSTALL/<arch>` and `$SISKIN_INSTALL/<arch>-static`).
+For example, on Windows:
 ```
-To import the extension from Rebol on macOS, the Rebol must be signed with entitlemens containing `com.apple.security.cs.disable-library-validation` as `true`. 
+siskin Rebol-OpenCV.nest cmake-opencv-static-x64
+siskin Rebol-OpenCV.nest --msvc -o build/opencv-abi1-x64.rebx opencv-static-windows-x64
 
-Feature requests are welcome.
+siskin Rebol-OpenCV.nest cmake-opencv-shared-x64
+siskin Rebol-OpenCV.nest -o build/opencv-shared-abi1-x64.rebx opencv-shared-windows-x64
+```
 
-For list of currently supported extension commands and other values, read [Commands.md](Commands.md).
+## Known issues
+
+* **Windows: file names with non-ASCII characters.** OpenCV's file functions (`imread`, `imreadmulti`, `imwrite`, `VideoCapture`, `VideoWriter`)
+  use the system's ANSI code page, so such paths fail. For images, use Rebol for the file access and OpenCV for the coding:
+  ```rebol
+  mat: cv/imdecode read %obrázky/žluťoučký.png
+  write %obrázky/výsledek.png cv/imencode 'png :mat
+  ```
 
 ## Usage
 
@@ -121,7 +174,7 @@ cv/free mat          ;; manually released matrix
 It should be noted, that such a matrix is not usable anymore! This will fail:
 
 ```rebol
-probe cv/imshow mat  ;; will return false!
+probe error? try [cv/imshow mat]  ;; error: Invalid or released cvMat handle!
 ```
 
 ### Color space conversion
@@ -300,8 +353,6 @@ with cv [
 ```rebol
 with cv [
     src: imread "image/taj.jpg"
-    ; using a binary for the kernel, but it should be possible
-    ; to use vector directly later once implemented!
     kernel: #(float! [
         0.272 0.534 0.131
         0.349 0.686 0.168
@@ -355,8 +406,11 @@ with cv [
 
     if frame: read :cam [
         ;; initialize VideoWriter (when 0 is used as codec parameter, than the output will be MJPG)
-        out: VideoWriter %tmp/out.avi 0 24 size
-        unless out [print "Failed to initialize VideoWriter!" quit]
+        try/with [out: VideoWriter %tmp/out.avi 0 24 size][
+            print "Failed to initialize VideoWriter!"
+            print system/state/last-error
+            quit
+        ]
 
         ;; grab 50 frames maximum...
         loop 50 [ 
@@ -499,7 +553,6 @@ with cv [
     destroyAllWindows
 ]
 ```
-
 
 * * * *
 This file was generated using [examples.r3](examples.r3) script.
